@@ -114,13 +114,18 @@ class InterfacesView(QWidget):
             return
         # Materialise the implicit "all" into a real list before removing from
         # it, so unticking one adapter does not read back as "rotate everything".
-        current = set(self._c.cfg.interfaces) or {
-            i.name for i in self._c.interfaces()}
+        cfg = self._c.cfg
+        if cfg.interfaces or cfg.interfaces_selected:
+            current = set(cfg.interfaces)   # keeps unplugged adapters listed
+        else:
+            current = {i.name for i in self._c.interfaces()}
         if checked:
             current.add(name)
         else:
             current.discard(name)
-        self._c.cfg.interfaces = sorted(current)
+        cfg.interfaces = sorted(current)
+        # Marks the list as a choice, so an empty one means "none", not "all".
+        cfg.interfaces_selected = True
         self._c.save()
 
     def retranslate(self) -> None:

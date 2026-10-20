@@ -32,6 +32,7 @@ import subprocess
 from pathlib import Path
 
 from mazecloak.core import paths
+from mazecloak.core.fsutil import atomic_write
 
 _HEADER = """# Managed by Maze Cloak — do not edit.
 #
@@ -97,8 +98,8 @@ def apply(wifi_scan_rand: bool = True, cloned_mode: str = "random",
     """Write the drop-in. Root only. Returns (ok, error)."""
     p = path or paths.NM_DROPIN
     try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(render(wifi_scan_rand, cloned_mode))
+        # Atomic, so NetworkManager reloading mid-write never parses half a file.
+        atomic_write(p, render(wifi_scan_rand, cloned_mode), mode=0o644)
         return True, ""
     except OSError as e:
         return False, str(e)

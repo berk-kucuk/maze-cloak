@@ -17,15 +17,16 @@ import sys
 import time
 
 from mazecloak import __version__
-from mazecloak.core import nm, paths
+from mazecloak.core import nm, paths, vpn
 from mazecloak.core.config import CloakConfig, load_config as _load_config
+from mazecloak.core.rotator import Rotator
+from mazecloak.core.state import clear_state, write_state
 
 
 def load_config() -> CloakConfig:
     """Config as the daemon reads it: never through a symlink. See core/config."""
     return _load_config(trusted=True)
-from mazecloak.core.rotator import Rotator
-from mazecloak.core.state import clear_state, write_state
+
 
 # How often to look for config changes and re-evaluate the schedule. Rotation
 # intervals are minutes at the shortest, so this only bounds how quickly the
@@ -74,8 +75,14 @@ class Daemon:
         # handling above so that enabling the cloak and asking for a rotation in
         # the same write does not rotate twice.
         elif self.cfg.rotate_request > old.rotate_request and self.cfg.enabled:
-            _log("[request] immediate rotation")
-            self.rotator.rotate_all()
+            # The tray menu offers "rotate now" whatever the VPN state, so the
+            # pause is enforced here, where it cannot be bypassed: bouncing the
+            # link under a tunnel is exactly the leak pause_on_vpn exists for.
+            if self.cfg.pause_on_vpn and vpn.is_up():
+                _log("[request] VPN is up — immediate rotation skipped")
+            else:
+                _log("[request] immediate rotation")
+                self.rotator.rotate_all()
 
     def _publish(self) -> None:
         state = self.rotator.refresh_state()

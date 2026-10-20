@@ -44,10 +44,9 @@ def _status() -> int:
           f"{'  (another tool enables randomisation)' if nm.detected_elsewhere() else ''}")
 
     print("\ninterfaces:")
-    selected = set(cfg.interfaces)
     # A one-shot print can afford the ethtool call the GUI's timer cannot.
     for iface in list_interfaces(with_permanent=True):
-        rotating = (not selected) or (iface.name in selected)
+        rotating = cfg.selects(iface.name)
         original = ""
         if state and iface.name in state.interfaces:
             original = state.interfaces[iface.name].original

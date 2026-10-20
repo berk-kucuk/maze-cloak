@@ -65,6 +65,9 @@ class ScheduleView(QWidget):
         self._spin = QSpinBox()
         self._spin.setRange(MIN_INTERVAL, MAX_INTERVAL)
         self._spin.setFixedWidth(110)
+        # Without this every keystroke is a save: typing "15" writes 1 first,
+        # and a daemon whose last rotation is over a minute old rotates on it.
+        self._spin.setKeyboardTracking(False)
         self._spin.valueChanged.connect(self._on_change)
         self._lbl_minutes = QLabel()
         self._lbl_minutes.setObjectName("hint")

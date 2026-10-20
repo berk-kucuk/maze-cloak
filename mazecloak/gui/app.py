@@ -6,6 +6,7 @@ asyncio to bridge.
 """
 from __future__ import annotations
 
+import os
 import sys
 
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
@@ -18,7 +19,15 @@ from mazecloak.gui.theme import get_stylesheet
 from mazecloak.gui.window import MainWindow
 
 _BACKGROUND_FLAGS = {"--background", "--tray", "--hidden", "--minimized"}
-_SINGLETON_NAME = "maze-cloak-singleton"
+# A bare name resolves to /tmp/<name>, which every account shares: a second
+# user's instance would find the first user's socket, hand over to it and exit,
+# and could not remove it to start its own. An absolute path in the per-user
+# runtime directory (falling back to a uid-suffixed name) keeps users apart.
+_RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR", "")
+_SINGLETON_NAME = (
+    os.path.join(_RUNTIME_DIR, "maze-cloak-singleton")
+    if _RUNTIME_DIR and os.path.isdir(_RUNTIME_DIR)
+    else f"maze-cloak-singleton-{os.getuid()}")
 
 
 def _wants_background(argv: list[str]) -> bool:
@@ -59,6 +68,9 @@ def run() -> int:
 
     QLocalServer.removeServer(_SINGLETON_NAME)   # clears a socket left by a crash
     singleton = QLocalServer()
+    # Only this user may connect; another account must not be able to poke
+    # our window or stand in for it.
+    singleton.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
     singleton.listen(_SINGLETON_NAME)
 
     controller = CloakController()

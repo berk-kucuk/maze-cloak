@@ -42,6 +42,11 @@ _VIRTUAL_PREFIXES = (
 )
 
 
+def valid_ifname(name: str) -> bool:
+    """Whether `name` is safe to put in an argv as an interface name."""
+    return bool(_IFNAME_RE.match(name or ""))
+
+
 @dataclass
 class Interface:
     name: str
@@ -108,10 +113,11 @@ def permanent_mac(name: str) -> str:
 
 
 def _permanent_mac_uncached(name: str) -> str:
-    perm = _read(_SYS_NET / name / "phys_switch_id")
+    # sysfs has no burned-in address attribute (`phys_switch_id`, read here
+    # before, is a switchdev ID and never MAC-shaped), so ethtool is the source.
     from mazecloak.core.mac import is_valid
-    if is_valid(perm):
-        return perm.lower()
+    if not valid_ifname(name):
+        return ""
     try:
         r = subprocess.run(["ethtool", "-P", name],
                            capture_output=True, text=True, timeout=5)
@@ -124,8 +130,10 @@ def _permanent_mac_uncached(name: str) -> str:
 
 
 def has_ip(name: str) -> bool:
+    if not valid_ifname(name):
+        return False
     try:
-        r = subprocess.run(["ip", "-o", "addr", "show", name],
+        r = subprocess.run(["ip", "-o", "addr", "show", "dev", name],
                            capture_output=True, text=True, timeout=5)
         return "inet " in r.stdout or "inet6 " in r.stdout
     except (OSError, subprocess.SubprocessError):
@@ -203,7 +211,7 @@ def set_mac(name: str, mac: str) -> tuple[bool, str]:
     # the function that builds an argv as root and it should not depend on that
     # having happened. Kernel interface names are IFNAMSIZ-1 at most and this
     # character set is a superset of what `ip link` will accept.
-    if not _IFNAME_RE.match(name or ""):
+    if not valid_ifname(name):
         return False, f"invalid interface name: {name!r}"
     if is_virtual(name):
         return False, f"refusing to touch virtual interface {name}"

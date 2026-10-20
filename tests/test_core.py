@@ -262,6 +262,10 @@ class RotatorTestCase(unittest.TestCase):
         r = self._rotator(interfaces=["wlan0", "eth9"])
         self.assertEqual(r.targets(), ["wlan0"])
 
+    def test_unticking_every_interface_means_none_not_all(self):
+        r = self._rotator(interfaces=[], interfaces_selected=True)
+        self.assertEqual(r.targets(), [])
+
     # ── NetworkManager drop-in ────────────────────────────────────────────
 
     def test_enabling_writes_the_dropin_other_maze_tools_read(self):
@@ -401,6 +405,50 @@ class SecurityTestCase(unittest.TestCase):
         huge = Path(_TMP) / "huge.json"
         huge.write_text('{"enabled": true, "pad": "' + "x" * (256 * 1024) + '"}')
         self.assertFalse(raw_load(huge, trusted=True).enabled)
+
+    def test_a_fifo_at_the_config_path_cannot_hang_the_daemon(self):
+        from mazecloak.core.config import load_config as raw_load
+        fifo = Path(_TMP) / "fifo.json"
+        fifo.unlink(missing_ok=True)
+        os.mkfifo(fifo)
+        self.assertFalse(raw_load(fifo, trusted=True).enabled)
+
+    def test_wrongly_typed_fields_fall_back_to_defaults(self):
+        """`"false"` is truthy, Infinity overflows int(), a string iterates as
+        characters — none of that may reach the root daemon."""
+        cfg = CloakConfig.from_dict({
+            "enabled": "false", "rotate_minutes": float("inf"),
+            "rotate_request": float("nan"), "interfaces": "eth0",
+        })
+        self.assertFalse(cfg.enabled)
+        self.assertEqual(cfg.rotate_minutes, 30)
+        self.assertEqual(cfg.rotate_request, 0.0)
+        self.assertEqual(cfg.interfaces, [])
+        self.assertEqual(CloakConfig.from_dict([1, 2]).enabled, False)
+        self.assertEqual(CloakConfig.from_dict(
+            {"interfaces": ["eth0", "-x", "a b", 7]}).interfaces, ["eth0"])
+
+    def test_config_save_does_not_follow_a_planted_temp_symlink(self):
+        victim = Path(_TMP) / "victim.txt"
+        victim.write_text("untouched")
+        cfg_path = Path(_TMP) / "shared" / "config.json"
+        cfg_path.parent.mkdir(exist_ok=True)
+        planted = cfg_path.with_suffix(".json.tmp")
+        planted.unlink(missing_ok=True)
+        planted.symlink_to(victim)
+        save_config(CloakConfig(enabled=True), cfg_path)
+        self.assertEqual(victim.read_text(), "untouched")
+        self.assertTrue(load_config(cfg_path).enabled)
+        self.assertFalse(cfg_path.is_symlink())
+
+    def test_a_malformed_state_file_reads_as_defaults(self):
+        st_path = Path(_TMP) / "bad-state.json"
+        st_path.write_text(json.dumps(
+            {"running": True, "interfaces": ["x"], "pid": "nope"}))
+        st = read_state(st_path)
+        self.assertTrue(st.running)
+        self.assertEqual(st.interfaces, {})
+        self.assertEqual(st.pid, 0)
 
     def test_virtual_and_tunnel_interfaces_are_never_touched(self):
         for name in ("lo", "docker0", "wg0", "tun0", "virbr0", "veth1234"):

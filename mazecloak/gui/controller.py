@@ -103,9 +103,8 @@ class CloakController(QObject):
             self._ifaces = ifaces.list_interfaces()
         # Re-derived rather than cached with the list: a tick box in the
         # Interfaces tab changes cfg.interfaces without a rescan.
-        selected = set(self.cfg.interfaces)
         for iface in self._ifaces:
-            iface.rotating = (not selected) or (iface.name in selected)
+            iface.rotating = self.cfg.selects(iface.name)
         return self._ifaces
 
     def original_of(self, name: str) -> str:

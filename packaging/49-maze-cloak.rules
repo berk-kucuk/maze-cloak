@@ -10,7 +10,12 @@
  *
  *   - only members of the `maze` group (the same group Maze Guard uses),
  *   - only the two systemd actions needed to start/stop/enable a unit,
- *   - only when the unit in question is maze-cloak.service.
+ *   - only when the unit in question is maze-cloak.service,
+ *   - and, for manage-units, only the start/stop/restart verbs. The same
+ *     action id also covers kill, set-property, clean (which wipes the
+ *     StateDirectory holding the hardware addresses to restore), freeze and
+ *     attach-processes; none of those are needed by the app, so they still
+ *     prompt.
  *
  * Anything else — another unit, another action, another group — falls through
  * to the system default and still prompts. In particular this grants nothing
@@ -30,7 +35,16 @@ polkit.addRule(function (action, subject) {
         return;
     }
 
-    if (action.lookup("unit") === "maze-cloak.service") {
-        return polkit.Result.YES;
+    if (action.lookup("unit") !== "maze-cloak.service") {
+        return;
     }
+
+    if (action.id === "org.freedesktop.systemd1.manage-units") {
+        var verb = action.lookup("verb");
+        if (verb !== "start" && verb !== "stop" && verb !== "restart") {
+            return;
+        }
+    }
+
+    return polkit.Result.YES;
 });

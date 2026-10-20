@@ -31,11 +31,26 @@ _setup_config() {
     # root:maze 0664 is the whole passwordless story: the GUI runs as the user
     # and writes this file directly, the daemon (root) reads it. Anyone outside
     # the group gets read-only, and the app says so instead of failing silently.
+    #
+    # Everything below runs as root inside a directory every `maze` member can
+    # write, so nothing here may follow a link at $_CONFIG: a member who
+    # replaced config.json with a symlink to /etc/shadow would otherwise get
+    # `chgrp maze` + `chmod 664` applied to /etc/shadow on the next upgrade.
+    # The seed is written to a fresh mktemp name and renamed into place
+    # (rename never follows the destination), and ownership/mode are fixed by
+    # systemd-tmpfiles, whose `z` line refuses to follow symlinks.
     install -dm775 "$_CONFIG_DIR"
     chgrp maze "$_CONFIG_DIR" 2>/dev/null || true
 
-    if [[ ! -f "$_CONFIG" ]]; then
-        cat > "$_CONFIG" << 'SEED'
+    if [[ -L "$_CONFIG" || ( -e "$_CONFIG" && ! -f "$_CONFIG" ) ]]; then
+        rm -f -- "$_CONFIG"
+        _warn "$_CONFIG was not a regular file; replaced it with the defaults"
+    fi
+
+    if [[ ! -e "$_CONFIG" ]]; then
+        local _tmp
+        _tmp="$(mktemp "$_CONFIG_DIR/.config.json.XXXXXX")" || return 0
+        cat > "$_tmp" << 'SEED'
 {
   "enabled": false,
   "strategy": "random_vendor",
@@ -51,13 +66,15 @@ _setup_config() {
   "rotate_request": 0
 }
 SEED
+        chmod 664 "$_tmp"
+        chgrp maze "$_tmp" 2>/dev/null || true
+        mv -fT -- "$_tmp" "$_CONFIG"
         _ok "Default configuration written to $_CONFIG (cloak starts disabled)"
     else
         _info "Keeping existing configuration at $_CONFIG"
     fi
 
-    chgrp maze "$_CONFIG" 2>/dev/null || true
-    chmod 664 "$_CONFIG" 2>/dev/null || true
+    systemd-tmpfiles --create /usr/lib/tmpfiles.d/maze-cloak.conf &>/dev/null || true
 }
 
 _add_user_to_group() {

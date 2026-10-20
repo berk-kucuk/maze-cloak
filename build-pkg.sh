@@ -52,11 +52,14 @@ info "Building maze-cloak ${VER} from working tree"
 # an authentication prompt — see the note at the top of tests/test_core.py.
 if [[ -f "$ROOT/tests/test_core.py" ]]; then
   info "Running tests ..."
-  if python3 "$ROOT/tests/test_core.py" >/tmp/maze-cloak-tests.log 2>&1; then
-    ok "$(grep -c '\.\.\. ok' /tmp/maze-cloak-tests.log) tests passed"
+  # mktemp, not a fixed /tmp name another account could pre-create.
+  LOG="$(mktemp -t maze-cloak-tests.XXXXXX.log)"
+  if python3 -m unittest discover -s "$ROOT/tests" -p 'test_*.py' -v >"$LOG" 2>&1; then
+    ok "$(grep -c '\.\.\. ok' "$LOG") tests passed"
+    rm -f "$LOG"
   else
-    tail -30 /tmp/maze-cloak-tests.log
-    die "Tests failed — see /tmp/maze-cloak-tests.log"
+    tail -30 "$LOG"
+    die "Tests failed — see $LOG"
   fi
 fi
 

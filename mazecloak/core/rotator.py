@@ -40,10 +40,8 @@ class Rotator:
         cached, so unplugging a USB adapter stops producing errors on the next
         tick instead of every tick forever.
         """
-        present = set(ifaces.list_names())
-        if self.cfg.interfaces:
-            return [n for n in self.cfg.interfaces if n in present]
-        return sorted(present)
+        present = ifaces.list_names()
+        return [n for n in present if self.cfg.selects(n)]
 
     # ── original addresses ────────────────────────────────────────────────
 
@@ -122,8 +120,9 @@ class Rotator:
     def restore_all(self) -> int:
         """Put the burned-in addresses back. Called on shutdown."""
         restored = 0
+        present = set(ifaces.list_names())
         for name, original in list(self._originals.items()):
-            if name not in set(ifaces.list_names()):
+            if name not in present:
                 continue
             if ifaces.current_mac(name) == original:
                 continue
@@ -255,7 +254,8 @@ class Rotator:
             st.mac = ifaces.current_mac(name)
             st.original = self._originals.get(name, "")
         # Drop interfaces that have gone away so the GUI stops listing them.
+        present = set(ifaces.list_names())
         for name in list(self.state.interfaces):
-            if name not in set(ifaces.list_names()):
+            if name not in present:
                 del self.state.interfaces[name]
         return self.state

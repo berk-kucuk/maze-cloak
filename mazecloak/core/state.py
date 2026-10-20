@@ -10,12 +10,12 @@ running.
 from __future__ import annotations
 
 import json
-import os
 import time
 from dataclasses import dataclass, asdict, field, fields
 from pathlib import Path
 
 from mazecloak.core import paths
+from mazecloak.core.fsutil import atomic_write
 
 
 @dataclass
@@ -51,27 +51,55 @@ class DaemonState:
 
     @classmethod
     def from_dict(cls, d: dict) -> "DaemonState":
-        valid = {f.name for f in fields(cls)}
-        clean = {k: v for k, v in (d or {}).items() if k in valid}
-        raw = clean.pop("interfaces", {}) or {}
-        ifaces: dict[str, IfaceState] = {}
-        ivalid = {f.name for f in fields(IfaceState)}
-        for name, s in raw.items():
-            if isinstance(s, dict):
-                ifaces[name] = IfaceState(
-                    **{k: v for k, v in s.items() if k in ivalid})
-        return cls(interfaces=ifaces, **clean)
+        """Rebuild from JSON, keeping only fields of the expected type.
+
+        The GUI reads this on a timer from inside a Qt slot, where an
+        uncaught exception aborts the whole process — so a malformed file has
+        to come back as defaults, never as a TypeError three calls later.
+        """
+        if not isinstance(d, dict):
+            return cls()
+        out = cls()
+        _copy_typed(out, d, exclude={"interfaces"})
+        raw = d.get("interfaces")
+        if isinstance(raw, dict):
+            for name, s in raw.items():
+                if isinstance(name, str) and isinstance(s, dict):
+                    st = IfaceState()
+                    _copy_typed(st, s)
+                    out.interfaces[name] = st
+        return out
+
+
+def _copy_typed(target, src: dict, exclude: frozenset | set = frozenset()) -> None:
+    """Copy fields from `src` whose JSON type matches the dataclass default."""
+    for f in fields(target):
+        if f.name in exclude or f.name not in src:
+            continue
+        default, value = getattr(target, f.name), src[f.name]
+        if isinstance(default, bool):
+            ok = isinstance(value, bool)
+        elif isinstance(default, (int, float)):
+            ok = isinstance(value, (int, float)) and not isinstance(value, bool)
+            if ok:
+                value = type(default)(value)
+        else:
+            ok = isinstance(value, type(default))
+        if ok:
+            setattr(target, f.name, value)
 
 
 def _write_json(path: Path, payload: dict) -> None:
-    """Publish a small report atomically. Failure is never fatal."""
+    """Publish a small report atomically. Failure is never fatal.
+
+    Written as root into /run/maze, which the rest of the suite shares, so the
+    temp file is a fresh mkstemp() name rather than a fixed `.json.tmp` that a
+    planted symlink could redirect — see core/fsutil.py.
+    """
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(payload, indent=2))
-        os.chmod(tmp, 0o644)   # every local user may read the report
-        os.replace(tmp, path)
-    except OSError:
+        # 0644: every local user may read the report.
+        atomic_write(path, json.dumps(payload, indent=2), mode=0o644)
+    except (OSError, ValueError):
         pass  # never let a failed status write take the daemon down
 
 
@@ -120,11 +148,14 @@ def read_state(path: Path | None = None) -> DaemonState | None:
     """
     p = path or paths.STATE_PATH
     try:
+        # stat before read, and both inside the try: the daemon can remove the
+        # file between the two calls, and this runs inside a Qt slot.
+        mtime = p.stat().st_mtime
         raw = json.loads(p.read_text())
     except (OSError, ValueError):
         return None
     state = DaemonState.from_dict(raw)
-    if state.running and time.time() - p.stat().st_mtime > _STALE_AFTER:
+    if state.running and time.time() - mtime > _STALE_AFTER:
         state.running = False
         state.paused = "stale"
     return state
@@ -157,10 +188,12 @@ def load_originals(path: Path | None = None) -> dict[str, str]:
     daemon is restarted while active, and restore-on-stop then puts back a
     random address forever.
     """
+    from mazecloak.core.mac import is_valid
     p = path or paths.ORIGINALS_PATH
     try:
         d = json.loads(p.read_text())
-        return {str(k): str(v) for k, v in d.items() if isinstance(v, str)}
+        return {str(k): v.lower() for k, v in d.items()
+                if isinstance(v, str) and is_valid(v)}
     except (OSError, ValueError, AttributeError):
         return {}
 
@@ -168,9 +201,6 @@ def load_originals(path: Path | None = None) -> dict[str, str]:
 def save_originals(originals: dict[str, str], path: Path | None = None) -> None:
     p = path or paths.ORIGINALS_PATH
     try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(originals, indent=2))
-        os.replace(tmp, p)
+        atomic_write(p, json.dumps(originals, indent=2), mode=0o600)
     except OSError:
         pass

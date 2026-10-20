@@ -12,11 +12,15 @@ from __future__ import annotations
 
 import grp
 import json
+import math
 import os
+import stat
 from dataclasses import dataclass, asdict, field, fields
 from pathlib import Path
 
 from mazecloak.core import paths
+from mazecloak.core.fsutil import atomic_write
+from mazecloak.core.interfaces import valid_ifname
 from mazecloak.core.mac import FULL_RANDOM, STRATEGIES
 
 UI_CONFIG_PATH = Path(
@@ -40,8 +44,12 @@ class CloakConfig:
     strategy: str = FULL_RANDOM
 
     # Which interfaces to rotate. Empty means "every physical interface",
-    # which is what a user who has never opened the Interfaces tab expects.
+    # which is what a user who has never opened the Interfaces tab expects —
+    # unless `interfaces_selected` is set, which marks the list as an explicit
+    # choice. Without that flag, unticking the last adapter in the Interfaces
+    # tab wrote [] and read back as "rotate everything".
     interfaces: list[str] = field(default_factory=list)
+    interfaces_selected: bool = False
 
     # ── scheduling ────────────────────────────────────────────────────────
     rotate_enabled: bool = True
@@ -73,23 +81,62 @@ class CloakConfig:
     rotate_request: float = 0.0
 
     def sanitised(self) -> "CloakConfig":
-        """Clamp anything a hand-edited file could get wrong."""
+        """Coerce and clamp anything a hand-edited file could get wrong.
+
+        The file is group-writable and read by a root process, so every field
+        is checked for type as well as range: JSON "false" is a truthy string,
+        `Infinity` overflows int(), and a string where a list belongs iterates
+        as characters. A field that fails falls back to its default.
+        """
+        defaults = CloakConfig()
+
+        for name in ("enabled", "interfaces_selected", "rotate_enabled",
+                     "rotate_on_start", "pause_on_vpn", "restore_on_stop",
+                     "nm_integration", "nm_wifi_scan_rand"):
+            if not isinstance(getattr(self, name), bool):
+                setattr(self, name, getattr(defaults, name))
+
         if self.strategy not in STRATEGIES:
             self.strategy = FULL_RANDOM
         if self.nm_cloned_mode not in ("random", "stable"):
             self.nm_cloned_mode = "random"
-        self.rotate_minutes = max(MIN_INTERVAL,
-                                  min(MAX_INTERVAL, int(self.rotate_minutes or 30)))
-        self.interfaces = [str(i) for i in (self.interfaces or []) if str(i).strip()]
+
+        minutes = self.rotate_minutes
+        if (isinstance(minutes, bool) or not isinstance(minutes, (int, float))
+                or not math.isfinite(minutes)):
+            minutes = defaults.rotate_minutes
+        self.rotate_minutes = max(MIN_INTERVAL, min(MAX_INTERVAL,
+                                                    int(minutes) or defaults.rotate_minutes))
+
+        req = self.rotate_request
+        if (isinstance(req, bool) or not isinstance(req, (int, float))
+                or not math.isfinite(req) or req < 0):
+            req = 0.0
+        self.rotate_request = float(req)
+
+        raw = self.interfaces if isinstance(self.interfaces, list) else []
+        seen: list[str] = []
+        for i in raw:
+            if isinstance(i, str) and valid_ifname(i) and i not in seen:
+                seen.append(i)
+        self.interfaces = seen
         return self
+
+    def selects(self, name: str) -> bool:
+        """Whether `name` is one of the interfaces to rotate."""
+        if self.interfaces or self.interfaces_selected:
+            return name in self.interfaces
+        return True
 
     def to_dict(self) -> dict:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, d: dict) -> "CloakConfig":
+        if not isinstance(d, dict):
+            return cls()
         valid = {f.name for f in fields(cls)}
-        return cls(**{k: v for k, v in (d or {}).items() if k in valid}).sanitised()
+        return cls(**{k: v for k, v in d.items() if k in valid}).sanitised()
 
 
 def load_config(path: Path | None = None, trusted: bool = False) -> CloakConfig:
@@ -107,22 +154,31 @@ def load_config(path: Path | None = None, trusted: bool = False) -> CloakConfig:
     """
     p = path or paths.CONFIG_PATH
     try:
+        # O_NOFOLLOW fails with ELOOP on a symlink rather than opening the
+        # target. O_NONBLOCK keeps a FIFO planted at the path from hanging the
+        # open forever, and the S_ISREG check below refuses it — and any device
+        # node — before a single byte is read.
+        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
         if trusted:
-            # O_NOFOLLOW fails with ELOOP on a symlink rather than opening the
-            # target. Checked with lstat first so the reason can be logged.
-            if p.is_symlink():
-                raise PermissionError(f"{p} is a symlink; refusing to read it")
-            fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
-            try:
-                raw = os.read(fd, _MAX_CONFIG_BYTES).decode("utf-8")
-            finally:
-                os.close(fd)
-        else:
-            raw = p.read_text()
+            flags |= os.O_NOFOLLOW
+        fd = os.open(p, flags)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise PermissionError(f"{p} is not a regular file")
+            chunks, size = [], 0
+            while size <= _MAX_CONFIG_BYTES:
+                chunk = os.read(fd, 8192)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                size += len(chunk)
+            if size > _MAX_CONFIG_BYTES:
+                raise ValueError(f"{p} is larger than {_MAX_CONFIG_BYTES} bytes")
+            raw = b"".join(chunks).decode("utf-8")
+        finally:
+            os.close(fd)
         return CloakConfig.from_dict(json.loads(raw))
-    except FileNotFoundError:
-        return CloakConfig()
-    except (OSError, ValueError, TypeError, UnicodeDecodeError):
+    except Exception:  # noqa: BLE001 — see the docstring: never raise
         return CloakConfig()
 
 
@@ -138,9 +194,6 @@ def save_config(cfg: CloakConfig, path: Path | None = None) -> None:
     group — the GUI catches that and says so rather than pretending it saved.
     """
     p = path or paths.CONFIG_PATH
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(cfg.sanitised().to_dict(), indent=2))
     # os.replace keeps the temp file's inode, so the destination inherits the
     # temp file's mode AND its ownership — both have to be set here, not just
     # the mode.
@@ -151,22 +204,19 @@ def save_config(cfg: CloakConfig, path: Path | None = None) -> None:
     # user and their personal group. The permissions still looked right, and on
     # a single-user machine nothing broke — but a second `maze` member silently
     # lost the ability to save, and the file only returned to root:maze at the
-    # next boot, when systemd-tmpfiles runs. Put the group back explicitly.
+    # next boot, when systemd-tmpfiles runs. Put the group back explicitly; a
+    # saver outside the group keeps their own, and tmpfiles restores it at boot.
+    #
+    # The temp file is a fresh mkstemp() name, never a fixed one: this
+    # directory is writable by every `maze` member, and a predictable
+    # `config.json.tmp` could be pre-created as a symlink into another member's
+    # home — see core/fsutil.py.
     try:
-        os.chmod(tmp, 0o664)
-    except OSError:
-        pass
-    try:
-        maze_gid = grp.getgrnam("maze").gr_gid
-        # -1 leaves the owner alone: a non-root saver cannot give the file to
-        # root, but it can set the group to one it belongs to, which is the
-        # part that matters for shared access.
-        os.chown(tmp, 0 if os.geteuid() == 0 else -1, maze_gid)
-    except (KeyError, OSError, PermissionError):
-        # No `maze` group, or not a member. The save still succeeds; only the
-        # shared-access property is lost, and tmpfiles restores it at boot.
-        pass
-    os.replace(tmp, p)
+        maze_gid: int | None = grp.getgrnam(paths.GROUP).gr_gid
+    except KeyError:
+        maze_gid = None
+    atomic_write(p, json.dumps(cfg.sanitised().to_dict(), indent=2),
+                 mode=0o664, gid=maze_gid)
 
 
 def config_writable(path: Path | None = None) -> bool:
@@ -193,10 +243,19 @@ class UiConfig:
 def load_ui() -> UiConfig:
     try:
         d = json.loads(UI_CONFIG_PATH.read_text())
-        valid = {f.name for f in fields(UiConfig)}
-        return UiConfig(**{k: v for k, v in d.items() if k in valid})
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError):
         return UiConfig()
+    ui = UiConfig()
+    if not isinstance(d, dict):
+        return ui
+    if d.get("theme") in ("dark", "light"):
+        ui.theme = d["theme"]
+    if d.get("language") in ("en", "tr"):
+        ui.language = d["language"]
+    for name in ("start_hidden", "notify"):
+        if isinstance(d.get(name), bool):
+            setattr(ui, name, d[name])
+    return ui
 
 
 def save_ui(cfg: UiConfig) -> None:

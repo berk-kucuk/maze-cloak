@@ -56,6 +56,12 @@ NM_DROPIN = Path(os.environ.get(
 STATUS_DIR = Path(os.environ.get("MAZE_STATUS_DIR", "/run/maze/status"))
 STATUS_PATH = STATUS_DIR / "maze-cloak.json"
 
+# Left by maze-cloak-early.service once it has run this boot. /run is tmpfs, so
+# the file cannot survive into the next boot; the main daemon consumes it at
+# startup so it does not rotate a second time seconds after the early pass.
+EARLY_MARKER = Path(os.environ.get("MAZE_CLOAK_EARLY_MARKER",
+                                   "/run/maze-cloak-early.done"))
+
 SERVICE_UNIT = "maze-cloak.service"
 
 # Shared with Maze Guard: a member of this group may change Maze settings

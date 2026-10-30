@@ -1,4 +1,5 @@
-"""The Settings tab — NetworkManager layers, the daemon, and this window.
+"""The Settings tab — NetworkManager layers, network identity, the daemon, and
+this window.
 
 The NetworkManager group is the one with consequences beyond this app: the
 drop-in it writes is what Maze Control Center reads to report your MAC
@@ -37,9 +38,11 @@ class SettingsView(QWidget):
         root.addWidget(scroll)
 
         self._nm_group = self._build_nm()
+        self._id_group = self._build_identity()
         self._daemon_group = self._build_daemon()
         self._ui_group = self._build_ui()
         self._body.addWidget(self._nm_group)
+        self._body.addWidget(self._id_group)
         self._body.addWidget(self._daemon_group)
         self._body.addWidget(self._ui_group)
         self._body.addStretch()
@@ -73,6 +76,7 @@ class SettingsView(QWidget):
         self._lbl_cloned = QLabel()
         self._combo_cloned = QComboBox()
         self._combo_cloned.addItem("", "random")
+        self._combo_cloned.addItem("", "per_boot")
         self._combo_cloned.addItem("", "stable")
         self._combo_cloned.currentIndexChanged.connect(self._on_change)
         row.addWidget(self._lbl_cloned)
@@ -92,6 +96,40 @@ class SettingsView(QWidget):
         self._hint_nm.setContentsMargins(0, 8, 0, 0)
         lay.addWidget(self._hint_nm)
 
+        return grp
+
+    # ── network identity ──────────────────────────────────────────────────
+
+    # (config field, label key, hint key) — the order the layers are listed.
+    _ID_LAYERS = (
+        ("id_hide_hostname", "set_id_hostname", "set_id_hostname_hint"),
+        ("id_rotate_dhcp_ids", "set_id_dhcp", "set_id_dhcp_hint"),
+        ("id_ipv6_privacy", "set_id_ipv6", "set_id_ipv6_hint"),
+        ("id_no_local_discovery", "set_id_discovery", "set_id_discovery_hint"),
+    )
+
+    def _build_identity(self) -> QGroupBox:
+        grp = QGroupBox()
+        lay = QVBoxLayout(grp)
+        lay.setSpacing(10)
+
+        self._id_boxes: dict[str, tuple[QCheckBox, QLabel]] = {}
+        for field, _label, _hint in self._ID_LAYERS:
+            cb = QCheckBox()
+            cb.toggled.connect(self._on_change)
+            lay.addWidget(cb)
+            hint = QLabel()
+            hint.setObjectName("hint")
+            hint.setWordWrap(True)
+            hint.setContentsMargins(26, 0, 0, 6)
+            lay.addWidget(hint)
+            self._id_boxes[field] = (cb, hint)
+
+        self._hint_id = QLabel()
+        self._hint_id.setObjectName("hint")
+        self._hint_id.setWordWrap(True)
+        self._hint_id.setContentsMargins(0, 8, 0, 0)
+        lay.addWidget(self._hint_id)
         return grp
 
     # ── daemon ────────────────────────────────────────────────────────────
@@ -183,6 +221,8 @@ class SettingsView(QWidget):
         self._cb_scan.setChecked(cfg.nm_wifi_scan_rand)
         idx = self._combo_cloned.findData(cfg.nm_cloned_mode)
         self._combo_cloned.setCurrentIndex(max(0, idx))
+        for field, (cb, _hint) in self._id_boxes.items():
+            cb.setChecked(getattr(cfg, field))
 
         self._combo_theme.setCurrentIndex(
             max(0, self._combo_theme.findData(ui.theme)))
@@ -203,6 +243,8 @@ class SettingsView(QWidget):
         cfg.nm_integration = self._cb_nm.isChecked()
         cfg.nm_wifi_scan_rand = self._cb_scan.isChecked()
         cfg.nm_cloned_mode = self._combo_cloned.currentData() or "random"
+        for field, (cb, _hint) in self._id_boxes.items():
+            setattr(cfg, field, cb.isChecked())
         self._c.save()
         self._apply_enabled()
 
@@ -232,6 +274,11 @@ class SettingsView(QWidget):
         on = writable and self._cb_nm.isChecked()
         for w in (self._cb_scan, self._combo_cloned, self._lbl_cloned):
             w.setEnabled(on)
+        # The identity layers live in the same drop-in, so without it they
+        # are not applied — greyed out rather than hidden, with the reason in
+        # the group's hint.
+        for cb, _hint in self._id_boxes.values():
+            cb.setEnabled(on)
 
     # ── text ──────────────────────────────────────────────────────────────
 
@@ -243,9 +290,17 @@ class SettingsView(QWidget):
         self._hint_scan.setText(t("set_nm_scan_hint"))
         self._lbl_cloned.setText(t("set_nm_cloned"))
         self._combo_cloned.setItemText(0, t("cloned_random"))
-        self._combo_cloned.setItemText(1, t("cloned_stable"))
+        self._combo_cloned.setItemText(1, t("cloned_per_boot"))
+        self._combo_cloned.setItemText(2, t("cloned_stable"))
         self._hint_cloned.setText(t("cloned_stable_hint"))
         self._hint_nm.setText(t("nm_hint"))
+
+        self._id_group.setTitle(t("set_id_group"))
+        for field, label, hint in self._ID_LAYERS:
+            cb, hint_lbl = self._id_boxes[field]
+            cb.setText(t(label))
+            hint_lbl.setText(t(hint))
+        self._hint_id.setText(t("set_id_hint"))
 
         self._daemon_group.setTitle(t("set_daemon_group"))
         self._hint_daemon.setText(t("set_daemon_hint"))

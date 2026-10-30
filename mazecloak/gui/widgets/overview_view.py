@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
+from mazecloak.core import identity
 from mazecloak.core.mac import LOCAL_VENDOR
 from mazecloak.gui import format as fmt
 from mazecloak.gui.controller import (
@@ -33,6 +34,21 @@ _STATUS_TEXT = {
     ST_OFF:        ("state_off", "off"),
     ST_DAEMON_OFF: ("state_daemon_off", "idle"),
     ST_NO_DAEMON:  ("state_daemon_off", "idle"),
+}
+
+_LAYER_KEY = {
+    "hostname": "id_layer_hostname",
+    "dhcp_ids": "id_layer_dhcp",
+    "ipv6": "id_layer_ipv6",
+    "discovery": "id_layer_discovery",
+}
+
+_FINDING_KEY = {
+    identity.HIDDEN_SSID: "id_find_hidden",
+    identity.SENDS_HOSTNAME: "id_find_hostname",
+    identity.EUI64: "id_find_eui64",
+    identity.NO_IPV6_PRIVACY: "id_find_ipv6",
+    identity.AVAHI: "id_find_avahi",
 }
 
 _STRATEGY_KEY = {
@@ -70,6 +86,7 @@ class OverviewView(QWidget):
         self._build_hero()
         self._build_stats()
         self._build_interfaces()
+        self._build_identity()
         self._build_footer()
         self._body.addStretch()
 
@@ -190,6 +207,34 @@ class OverviewView(QWidget):
         self._iface_layout.addWidget(row)
         return name, mac, meta, state
 
+    # ── network identity ──────────────────────────────────────────────────
+
+    def _build_identity(self) -> None:
+        self._id_label = _label()
+        self._body.addWidget(self._id_label)
+
+        card = QFrame()
+        card.setObjectName("card")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(26, 16, 26, 16)
+        lay.setSpacing(8)
+
+        self._id_layers = QLabel()
+        self._id_layers.setWordWrap(True)
+        lay.addWidget(self._id_layers)
+
+        # One label per finding would need the same row-pool dance as the
+        # interface list; a finding is a sentence, so a single rich-text label
+        # holds them all and wraps on its own.
+        self._id_findings = QLabel()
+        self._id_findings.setObjectName("hint")
+        self._id_findings.setWordWrap(True)
+        self._id_findings.setTextFormat(Qt.TextFormat.PlainText)
+        lay.addWidget(self._id_findings)
+
+        self._id_card = card
+        self._body.addWidget(card)
+
     # ── footer ────────────────────────────────────────────────────────────
 
     def _build_footer(self) -> None:
@@ -264,11 +309,12 @@ class OverviewView(QWidget):
 
         self._rotate_btn.setText(t("btn_rotate_now"))
         self._rotate_btn.setVisible(cloaked)
-        self._rotate_btn.setEnabled(self._c.writable and status != ST_VPN)
+        self._rotate_btn.setEnabled(self._c.writable)
 
         self._refresh_address(cloaked, status)
         self._refresh_stats()
         self._refresh_interfaces()
+        self._refresh_identity()
         self._refresh_footer()
 
     def _refresh_address(self, cloaked: bool, status: str) -> None:
@@ -348,6 +394,38 @@ class OverviewView(QWidget):
 
         self._iface_card.setVisible(bool(ifaces))
         self._iface_label.setVisible(bool(ifaces))
+
+    def _refresh_identity(self) -> None:
+        t = self._s.t
+        self._id_label.setText(t("sec_identity"))
+        st = self._c.state
+        layers = st.identity_layers if (st and st.running) else []
+        findings = st.identity_findings if (st and st.running) else []
+
+        if not layers and not findings:
+            self._id_layers.setText(t("id_none_applied"))
+            self._id_layers.setStyleSheet(
+                f"color: {STATE_COLORS['idle']}; background: transparent;")
+            self._id_findings.setText("")
+            self._id_findings.setVisible(False)
+            return
+
+        on = [t(_LAYER_KEY[x]) for x in identity.LAYERS if x in layers]
+        self._id_layers.setText("  ·  ".join(on) if on else t("id_none_applied"))
+
+        if findings:
+            lines = []
+            for f in findings:
+                text = t(_FINDING_KEY.get(f["kind"], ""))
+                lines.append("⚠  " + text.format(name=f["name"]))
+            self._id_findings.setText("\n".join(lines))
+            self._id_layers.setStyleSheet(
+                f"color: {STATE_COLORS['partial']}; background: transparent;")
+        else:
+            self._id_findings.setText(t("id_no_leaks"))
+            self._id_layers.setStyleSheet(
+                f"color: {STATE_COLORS['on']}; background: transparent;")
+        self._id_findings.setVisible(True)
 
     def _refresh_footer(self) -> None:
         t = self._s.t

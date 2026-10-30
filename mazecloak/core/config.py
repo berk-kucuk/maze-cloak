@@ -20,12 +20,15 @@ from pathlib import Path
 
 from mazecloak.core import paths
 from mazecloak.core.fsutil import atomic_write
+from mazecloak.core.identity import IdentityOptions
 from mazecloak.core.interfaces import valid_ifname
 from mazecloak.core.mac import FULL_RANDOM, STRATEGIES
 
 UI_CONFIG_PATH = Path(
     os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))
 ) / "maze-cloak" / "ui.json"
+
+CLONED_MODES = ("random", "per_boot", "stable")
 
 # Rotation intervals offered in the UI, in minutes.
 INTERVAL_CHOICES = (5, 10, 15, 30, 60, 120, 360, 720, 1440)
@@ -71,7 +74,19 @@ class CloakConfig:
     # decide whether MAC randomisation is on. See core/nm.py.
     nm_integration: bool = True
     nm_wifi_scan_rand: bool = True
-    nm_cloned_mode: str = "random"   # "random" (per connect) | "stable" (per network)
+    # "random" (per connect) | "per_boot" (per network, until reboot)
+    # | "stable" (per network, for good)
+    nm_cloned_mode: str = "random"
+
+    # ── network identity ──────────────────────────────────────────────────
+    # What else names this machine on a network, written into the same
+    # drop-in (see core/identity.py). Inert unless nm_integration is on.
+    # On by default: a cloak that hides the adapter while announcing the
+    # hostname to every DHCP server is not hiding anything.
+    id_hide_hostname: bool = True
+    id_rotate_dhcp_ids: bool = True
+    id_ipv6_privacy: bool = True
+    id_no_local_discovery: bool = True
 
     # ── one-shot request ──────────────────────────────────────────────────
     # Set to time.time() by the GUI to ask for an immediate rotation. The daemon
@@ -92,13 +107,15 @@ class CloakConfig:
 
         for name in ("enabled", "interfaces_selected", "rotate_enabled",
                      "rotate_on_start", "pause_on_vpn", "restore_on_stop",
-                     "nm_integration", "nm_wifi_scan_rand"):
+                     "nm_integration", "nm_wifi_scan_rand",
+                     "id_hide_hostname", "id_rotate_dhcp_ids",
+                     "id_ipv6_privacy", "id_no_local_discovery"):
             if not isinstance(getattr(self, name), bool):
                 setattr(self, name, getattr(defaults, name))
 
         if self.strategy not in STRATEGIES:
             self.strategy = FULL_RANDOM
-        if self.nm_cloned_mode not in ("random", "stable"):
+        if self.nm_cloned_mode not in CLONED_MODES:
             self.nm_cloned_mode = "random"
 
         minutes = self.rotate_minutes
@@ -121,6 +138,15 @@ class CloakConfig:
                 seen.append(i)
         self.interfaces = seen
         return self
+
+    def identity(self) -> IdentityOptions:
+        return IdentityOptions(
+            hide_hostname=self.id_hide_hostname,
+            rotate_dhcp_ids=self.id_rotate_dhcp_ids,
+            ipv6_privacy=self.id_ipv6_privacy,
+            no_local_discovery=self.id_no_local_discovery,
+            cloned_mode=self.nm_cloned_mode,
+        )
 
     def selects(self, name: str) -> bool:
         """Whether `name` is one of the interfaces to rotate."""

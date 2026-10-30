@@ -24,6 +24,11 @@ The two layers this file configures are complementary, not redundant:
 
 Timer-based rotation (core/rotator.py) is a third, independent layer for the
 already-connected case, which NetworkManager does not cover.
+
+The same file also carries the `[connection]` defaults for the network identity
+layers — hostname, DHCP identifiers, IPv6 addressing, local discovery — rendered
+by core/identity.py. One file rather than two so the identity layers share the
+MAC layers' lifetime exactly: written while the cloak runs, gone when it stops.
 """
 from __future__ import annotations
 
@@ -33,6 +38,7 @@ from pathlib import Path
 
 from mazecloak.core import paths
 from mazecloak.core.fsutil import atomic_write
+from mazecloak.core.identity import IdentityOptions, render_connection
 
 _HEADER = """# Managed by Maze Cloak — do not edit.
 #
@@ -43,18 +49,28 @@ _HEADER = """# Managed by Maze Cloak — do not edit.
 """
 
 
-def render(wifi_scan_rand: bool = True, cloned_mode: str = "random") -> str:
-    if cloned_mode not in ("random", "stable"):
+def render(wifi_scan_rand: bool = True, cloned_mode: str = "random",
+           identity: IdentityOptions | None = None) -> str:
+    if cloned_mode not in ("random", "stable", "per_boot"):
         cloned_mode = "random"
-    return (
+    # per_boot is a stable address whose seed changes at boot — the MAC key is
+    # still "stable"; the difference lives in connection.stable-id.
+    mac_mode = "random" if cloned_mode == "random" else "stable"
+    text = (
         f"{_HEADER}\n"
         "[device-mac-randomization]\n"
         f"wifi.scan-rand-mac-address={'yes' if wifi_scan_rand else 'no'}\n"
         "\n"
         "[connection-mac-randomization]\n"
-        f"ethernet.cloned-mac-address={cloned_mode}\n"
-        f"wifi.cloned-mac-address={cloned_mode}\n"
+        f"ethernet.cloned-mac-address={mac_mode}\n"
+        f"wifi.cloned-mac-address={mac_mode}\n"
     )
+    section = render_connection(identity or IdentityOptions(
+        hide_hostname=False, rotate_dhcp_ids=False, ipv6_privacy=False,
+        no_local_discovery=False, cloned_mode=cloned_mode))
+    if section:
+        text += "\n" + section
+    return text
 
 
 def is_active(path: Path | None = None) -> bool:
@@ -94,12 +110,13 @@ def detected_elsewhere() -> bool:
 
 
 def apply(wifi_scan_rand: bool = True, cloned_mode: str = "random",
-          path: Path | None = None) -> tuple[bool, str]:
+          path: Path | None = None,
+          identity: IdentityOptions | None = None) -> tuple[bool, str]:
     """Write the drop-in. Root only. Returns (ok, error)."""
     p = path or paths.NM_DROPIN
     try:
         # Atomic, so NetworkManager reloading mid-write never parses half a file.
-        atomic_write(p, render(wifi_scan_rand, cloned_mode), mode=0o644)
+        atomic_write(p, render(wifi_scan_rand, cloned_mode, identity), mode=0o644)
         return True, ""
     except OSError as e:
         return False, str(e)

@@ -2,9 +2,9 @@
 
 # MAZE CLOAK
 
-**MAC Address Randomisation**
+**MAC Address Randomisation · Network Identity Hiding**
 
-*Scheduled rotation · NetworkManager integration · VPN-aware · Maze suite status reporting*
+*Scheduled rotation · Hostname, DHCP and IPv6 hiding · Leak audit · VPN-aware · Maze suite status reporting*
 
 ---
 
@@ -39,12 +39,47 @@ They cover different moments, and the tool turns on all three by default because
 
 ---
 
+## Network identity — beyond the MAC
+
+A random MAC hides the adapter, but it is not the only thing that names a machine on a network. Each of these re-links you across visits even while the MAC changes, so Maze Cloak closes them too, in the same NetworkManager drop-in:
+
+| Leak | What the network learns | What Maze Cloak sets |
+|---|---|---|
+| **DHCP hostname** | `my-laptop`, on every network you join | `ipv4/ipv6.dhcp-send-hostname=0` |
+| **DHCP client IDs** | NetworkManager's default DHCPv6 DUID is permanent and derived from `/etc/machine-id` — one ID for every network | `ipv4.dhcp-client-id=mac`, `ipv6.dhcp-duid=ll`: both follow the random MAC |
+| **IPv6 address** | A stable address per network, the same on every visit; on some profiles one built from the MAC | Temporary addresses preferred (`ip6-privacy=2`), stable-privacy generation, and a `connection.stable-id` reseeded to match the address mode |
+| **Local discovery** | The hostname, announced to everyone on the LAN over LLMNR and mDNS | `connection.llmnr=0`, `connection.mdns=0` (systemd-resolved) |
+
+Each layer has its own switch under **Settings → Network identity**, all on by default. They are `[connection]` defaults, so they take effect from the next connection, and a saved profile with its own value for a setting keeps it.
+
+### Leak audit
+
+Some leaks cannot be fixed by a default without breaking a network, so the daemon reports them instead, every 30 seconds, under **Overview → Network identity**:
+
+- **Wi-Fi networks saved as hidden.** The device asks for them *by name* in every scan, wherever it is — a home network's name broadcast in every café.
+- **Profiles that override a layer** — sending the hostname, EUI-64 IPv6 addresses, IPv6 privacy off.
+- **Avahi running**, which announces the hostname over mDNS independently of systemd-resolved.
+
+Nothing is changed for you: each of those is a choice someone made, and undoing it silently breaks the network it was made for.
+
+### Address modes
+
+| Mode | MAC once connected | Good for |
+|---|---|---|
+| **New address every connection** | Random per connection; IPv6 identifiers reseeded too | Public networks |
+| **Per network, new after reboot** | Stable on a network until the next boot | Captive portals that time out a "new" device |
+| **Stable per network** | Stable on a network for good | Home, MAC allowlists — at the cost of linkable visits |
+
+---
+
 ## Features
 
 ### Rotation
 - **Timer-based rotation** — every 1 minute to 1 week; the daemon keeps rotating whether or not the window is open
-- **Rotate immediately on enable**, and on demand from the window or the tray menu
-- **VPN-aware pause** — changing an address bounces the link a tunnel runs over, which drops the VPN. Rotation is suspended while a tunnel is up, and the interval clock is held rather than banked, so a rotation does not fire the instant the tunnel closes
+- **Never left on the hardware address** — when the cloak starts, any interface still showing its burned-in address is rotated at once, VPN or not, `rotate_on_start` or not
+- **Randomised before the network comes up** — `maze-cloak-early.service` runs at boot ahead of NetworkManager: it puts the drop-in back (the daemon removes it on shutdown) and moves every interface off its hardware address while the links are still down, so the first connection of the boot never uses the real MAC. It is pulled in by `maze-cloak.service` and needs no enabling of its own
+- **Rotate immediately on enable**, and on demand from the window or the tray menu — "Rotate now" works under a VPN too
+- **VPN-aware timer** — changing an address bounces the link a tunnel runs over, which drops the VPN for a few seconds. *Timed* rotation is suspended while a tunnel is up, and the interval clock is held rather than banked, so a rotation does not fire the instant the tunnel closes
 - **Restore on stop** — the burned-in address is put back when the cloak is turned off, when the daemon stops, and when the package is removed
 
 ### Address style
@@ -210,14 +245,20 @@ There is no socket and no protocol. The GUI writes a config file; the daemon pol
 | `strategy` | `full_random` \| `keep_vendor` \| `random_vendor` |
 | `interfaces` | Interfaces to rotate; empty means every physical one |
 | `rotate_enabled` / `rotate_minutes` | Timer rotation and its interval |
-| `rotate_on_start` | Rotate the moment the cloak is enabled |
-| `pause_on_vpn` | Suspend rotation while a tunnel is up |
+| `rotate_on_start` | Also rotate already-randomised interfaces the moment the cloak is enabled (one on its hardware address is rotated regardless) |
+| `pause_on_vpn` | Suspend timed rotation while a tunnel is up |
 | `restore_on_stop` | Put the hardware address back when stopping |
 | `nm_integration` | Write the NetworkManager drop-in (also the suite status flag) |
 | `nm_wifi_scan_rand` | Randomise the scan-time address |
-| `nm_cloned_mode` | `random` (per connection) \| `stable` (per network) |
+| `nm_cloned_mode` | `random` (per connection) \| `per_boot` (per network, until reboot) \| `stable` (per network) |
+| `id_hide_hostname` | Don't send the hostname to DHCP servers |
+| `id_rotate_dhcp_ids` | DHCP client ID and DHCPv6 DUID follow the random MAC |
+| `id_ipv6_privacy` | Temporary, stable-privacy IPv6 addresses |
+| `id_no_local_discovery` | LLMNR and mDNS off |
 
-`stable` is worth knowing about: it keeps captive portals and MAC-based Wi-Fi allowlists working, at the cost of being linkable across visits to the same network.
+`stable` is worth knowing about: it keeps captive portals and MAC-based Wi-Fi allowlists working, at the cost of being linkable across visits to the same network. `per_boot` keeps them working for a session and makes the next boot a new device.
+
+The `id_*` layers are written only while `nm_integration` is on — they live in the same drop-in.
 
 ---
 

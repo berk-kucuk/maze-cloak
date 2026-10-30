@@ -143,6 +143,14 @@ post_upgrade() {
             && _ok "Restarted maze-cloak.service onto the new code" \
             || _warn "Restart maze-cloak.service to pick up this version"
     fi
+    # 1.4.0 turns the network identity layers on for existing configs too. Say
+    # so once: a router's device list losing this machine's name is otherwise
+    # a mystery.
+    if [[ -n "$2" ]] && (( $(vercmp "$2" 1.4.0) < 0 )); then
+        _info "New in 1.4.0: while the cloak is on, DHCP no longer sends the hostname,"
+        _info "DHCP/IPv6 IDs follow the random MAC, IPv6 uses private addresses and"
+        _info "LLMNR/mDNS are off. Each can be switched off in Settings → Network identity."
+    fi
     # Only after the restart: a private venv from a pre-maze-python build.
     if [[ -d "$_INSTALL_DIR/venv" ]]; then
         rm -rf "$_INSTALL_DIR/venv"

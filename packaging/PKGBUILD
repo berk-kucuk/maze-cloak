@@ -11,7 +11,7 @@
 #   source=("$pkgname-$pkgver.tar.gz::https://github.com/berk-kucuk/maze-cloak/archive/refs/tags/v$pkgver.tar.gz")
 
 pkgname=maze-cloak
-pkgver=1.3.4
+pkgver=1.4.0
 pkgrel=1
 pkgdesc="Maze Cloak — MAC address randomisation with scheduled rotation for the Maze suite"
 arch=('x86_64' 'aarch64')
@@ -105,7 +105,9 @@ LAUNCHER
     # NOTE: the daemon removes the drop-in when it stops ("a claim that
     # randomisation is active must not outlive the daemon that makes it true"),
     # so maze-cloak.service has to be enabled for any of this to apply — that is
-    # done in the ISO's enable-services.sh, not here.
+    # done in the ISO's enable-services.sh, not here. At boot,
+    # maze-cloak-early.service (pulled in by the daemon) puts the drop-in back
+    # before NetworkManager starts.
     install -dm755 "$pkgdir/etc/maze-cloak"
     install -m644 /dev/stdin "$pkgdir/etc/maze-cloak/config.json" << 'CONFIG'
 {
@@ -133,8 +135,8 @@ CONFIG
 [Unit]
 Description=Maze Cloak MAC randomisation daemon
 Documentation=https://github.com/berk-kucuk/maze-cloak
-After=network-pre.target
-Wants=network-pre.target
+After=network-pre.target maze-cloak-early.service
+Wants=network-pre.target maze-cloak-early.service
 
 [Service]
 Type=simple
@@ -185,6 +187,63 @@ UMask=0022
 
 [Install]
 WantedBy=multi-user.target
+UNIT
+
+    # ── Early pass: before NetworkManager, once per boot ───────────────────
+    # The daemon removes the drop-in when it stops, and at boot NetworkManager
+    # starts before it — so the first connection of every boot was made with no
+    # drop-in, on the hardware address. This oneshot closes that window: it
+    # writes the drop-in and moves every interface off its burned-in address
+    # while the links are still down, then exits.
+    #
+    # No [Install] section on purpose. maze-cloak.service Wants= it, so it runs
+    # exactly when the cloak is enabled and needs no polkit grant of its own;
+    # disabling the daemon disables this too. DefaultDependencies=no because
+    # the default would order it after basic.target — too late to beat
+    # NetworkManager — and Before= the units it exists to precede.
+    install -m644 /dev/stdin "$pkgdir/usr/lib/systemd/system/maze-cloak-early.service" << 'UNIT'
+[Unit]
+Description=Maze Cloak early MAC randomisation (before networking)
+Documentation=https://github.com/berk-kucuk/maze-cloak
+DefaultDependencies=no
+After=local-fs.target systemd-udevd.service systemd-udev-trigger.service
+Before=network-pre.target NetworkManager.service shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+ConditionPathExists=/etc/maze-cloak/config.json
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/maze-cloak
+ExecStart=/opt/maze/venv/bin/python3 -m mazecloak.daemon --early
+# The pass never fails the boot (it exits 0 on every error), and this bounds a
+# hung `ip` call so it cannot hold NetworkManager back for long.
+TimeoutStartSec=30
+StateDirectory=maze-cloak
+StateDirectoryMode=0700
+
+ProtectHome=true
+ProtectSystem=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+ProtectHostname=true
+NoNewPrivileges=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectClock=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
+UMask=0022
 UNIT
 
     # ── polkit: the maze group may control this one unit, silently ─────────

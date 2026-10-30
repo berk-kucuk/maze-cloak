@@ -22,6 +22,9 @@ os.environ["MAZE_CLOAK_ETC"] = f"{_TMP}/etc"
 os.environ["MAZE_CLOAK_RUN"] = f"{_TMP}/run"
 os.environ["MAZE_CLOAK_VAR"] = f"{_TMP}/var"
 os.environ["MAZE_CLOAK_NM"] = f"{_TMP}/nm/99-maze-cloak.conf"
+os.environ["MAZE_CLOAK_NM_CONNECTIONS"] = f"{_TMP}/nm/system-connections"
+os.environ["MAZE_CLOAK_AVAHI_PID"] = f"{_TMP}/run/avahi.pid"
+os.environ["MAZE_CLOAK_EARLY_MARKER"] = f"{_TMP}/run/early.done"
 
 import subprocess  # noqa: E402
 
@@ -49,7 +52,7 @@ subprocess.check_output = _no_subprocess
 
 from mazecloak.core import interfaces as ifaces  # noqa: E402
 from mazecloak.core import mac as macgen         # noqa: E402
-from mazecloak.core import nm, paths, vpn        # noqa: E402
+from mazecloak.core import identity, nm, paths, vpn  # noqa: E402
 from mazecloak.core.config import CloakConfig, load_config, save_config  # noqa: E402
 from mazecloak.core.rotator import Rotator       # noqa: E402
 from mazecloak.core.state import (               # noqa: E402
@@ -185,11 +188,96 @@ class RotatorTestCase(unittest.TestCase):
     def test_rotate_on_start_off_defers_rather_than_skips(self):
         """Declining the startup rotation must not leave the clock unstarted:
         the next tick would then treat it as overdue and rotate anyway."""
+        already = "02:00:00:aa:bb:cc"
+        self.nic.mac = already
         r = self._rotator(rotate_minutes=30, rotate_on_start=False)
         r.first_run()
         r.tick()
-        self.assertEqual(self.nic.mac, self.nic.permanent,
+        self.assertEqual(self.nic.mac, already,
                          "rotated despite rotate_on_start=False")
+
+    # ── the hardware address never stays on the network ───────────────────
+
+    def test_vpn_at_start_still_rotates_an_exposed_interface(self):
+        """Booting with the VPN already up used to skip the startup rotation,
+        leaving the real address on the network for as long as the tunnel
+        stayed up."""
+        vpn.is_up = lambda: True
+        r = self._rotator(pause_on_vpn=True)
+        r.first_run()
+        self.assertNotEqual(self.nic.mac, self.nic.permanent)
+        self.assertEqual(r.state.interfaces[self.nic.name].rotations, 1)
+
+    def test_rotate_on_start_off_still_rotates_an_exposed_interface(self):
+        r = self._rotator(rotate_on_start=False)
+        r.first_run()
+        self.assertNotEqual(self.nic.mac, self.nic.permanent)
+
+    def test_vpn_at_start_leaves_a_randomised_interface_alone(self):
+        """Already hidden: bouncing the tunnel would buy nothing."""
+        already = "02:00:00:aa:bb:cc"
+        self.nic.mac = already
+        vpn.is_up = lambda: True
+        r = self._rotator(pause_on_vpn=True)
+        r.first_run()
+        self.assertEqual(self.nic.mac, already)
+
+    def test_vpn_still_pauses_the_timer_after_the_first_rotation(self):
+        vpn.is_up = lambda: True
+        r = self._rotator(rotate_minutes=1, pause_on_vpn=True)
+        r.first_run()
+        after_start = self.nic.mac
+        r._last_rotation = time.time() - 600
+        r.tick()
+        self.assertEqual(self.nic.mac, after_start)
+        self.assertEqual(r.state.paused, "vpn")
+
+    # ── early boot pass ───────────────────────────────────────────────────
+
+    def test_early_pass_writes_the_dropin_and_rotates(self):
+        """The daemon removed the drop-in at shutdown; NetworkManager must find
+        it in place when it starts, and the link must be off its real address."""
+        try:
+            paths.NM_DROPIN.unlink()
+        except OSError:
+            pass
+        r = self._rotator()
+        reloads = []
+        saved, nm.reload_networkmanager = nm.reload_networkmanager, lambda: reloads.append(1)
+        try:
+            self.assertEqual(r.early_boot(), 1)
+        finally:
+            nm.reload_networkmanager = saved
+        self.assertTrue(nm.is_active())
+        self.assertNotEqual(self.nic.mac, self.nic.permanent)
+        self.assertEqual(reloads, [], "reloaded NetworkManager before it runs")
+
+    def test_early_pass_does_nothing_while_disabled(self):
+        r = Rotator(CloakConfig(enabled=False), log=lambda _m: None)
+        self.assertEqual(r.early_boot(), 0)
+        self.assertEqual(self.nic.mac, self.nic.permanent)
+
+    def test_daemon_does_not_rotate_again_right_after_the_early_pass(self):
+        r = self._rotator(rotate_on_start=True)
+        r.early_boot()
+        after_early = self.nic.mac
+        r.first_run(early_done=True)
+        self.assertEqual(self.nic.mac, after_early)
+
+    def test_early_marker_is_consumed_once(self):
+        from mazecloak import daemon
+        paths.EARLY_MARKER.parent.mkdir(parents=True, exist_ok=True)
+        paths.EARLY_MARKER.write_text("1")
+        self.assertTrue(daemon._consume_early_marker())
+        self.assertFalse(daemon._consume_early_marker())
+
+    def test_a_vendor_address_counts_as_exposed(self):
+        """No recorded original and no permanent address from the driver: an
+        address without the locally administered bit is still not ours."""
+        self.nic.permanent = ""
+        self.nic.mac = "34:5a:60:63:85:39"
+        r = self._rotator(rotate_on_start=False)
+        self.assertEqual(r.exposed_targets(), [self.nic.name])
 
     def test_tick_rotates_once_due(self):
         r = self._rotator(rotate_minutes=1)
@@ -285,6 +373,150 @@ class RotatorTestCase(unittest.TestCase):
         self.assertFalse(nm.is_active())
 
 
+class IdentityTestCase(unittest.TestCase):
+    """The layers past the MAC. Most of these bugs are silent: a key NetworkManager
+    does not recognise in `[connection]` is ignored without a word, so the
+    rendered text is the only place a regression shows."""
+
+    def setUp(self):
+        self.conn_dir = identity.CONNECTIONS_DIR
+        self.conn_dir.mkdir(parents=True, exist_ok=True)
+        for f in self.conn_dir.iterdir():
+            f.unlink()
+        try:
+            identity.AVAHI_PID.unlink()
+        except OSError:
+            pass
+
+    def _profile(self, name, body):
+        (self.conn_dir / f"{name}.nmconnection").write_text(
+            f"[connection]\nid={name}\n{body}")
+
+    # ── rendering ─────────────────────────────────────────────────────────
+
+    def test_defaults_hide_every_layer(self):
+        text = nm.render(identity=CloakConfig().identity())
+        for line in ("ipv4.dhcp-send-hostname=0", "ipv6.dhcp-send-hostname=0",
+                     "ipv4.dhcp-client-id=mac", "ipv6.dhcp-duid=ll",
+                     "ipv6.ip6-privacy=2", "ipv6.addr-gen-mode=1",
+                     "connection.llmnr=0", "connection.mdns=0"):
+            self.assertIn(line, text)
+
+    def test_values_are_numeric_not_nmcli_aliases(self):
+        """NetworkManager.conf rejects aliases such as `no` or `stable-privacy`
+        in `[connection]` — silently, by falling back to its own default."""
+        text = nm.render(identity=CloakConfig().identity())
+        section = text.split("[connection]\n", 1)[1]
+        for line in section.splitlines():
+            key, _, value = line.partition("=")
+            if key in ("ipv4.dhcp-client-id", "ipv6.dhcp-duid", "connection.stable-id"):
+                continue
+            self.assertRegex(value, r"^-?\d+$", line)
+
+    def test_each_layer_switches_off_on_its_own(self):
+        cfg = CloakConfig(id_hide_hostname=False, id_no_local_discovery=False)
+        text = nm.render(identity=cfg.identity())
+        self.assertNotIn("dhcp-send-hostname", text)
+        self.assertNotIn("llmnr", text)
+        self.assertIn("ipv6.dhcp-duid=ll", text)
+
+    def test_random_mode_reseeds_ipv6_every_connection(self):
+        """Without this the stable-privacy IPv6 address is identical on every
+        visit to a network, re-linking the device the random MAC just hid."""
+        text = nm.render(cloned_mode="random", identity=CloakConfig().identity())
+        self.assertIn("connection.stable-id=${RANDOM}", text)
+
+    def test_per_boot_is_stable_mac_with_a_boot_seed(self):
+        cfg = CloakConfig(nm_cloned_mode="per_boot")
+        text = nm.render(cloned_mode="per_boot", identity=cfg.identity())
+        # Still the string Maze Control Center greps for.
+        self.assertIn("wifi.cloned-mac-address=stable", text)
+        self.assertIn("connection.stable-id=${CONNECTION}/${BOOT}", text)
+
+    def test_stable_mode_leaves_the_stable_id_alone(self):
+        cfg = CloakConfig(nm_cloned_mode="stable")
+        text = nm.render(cloned_mode="stable", identity=cfg.identity())
+        self.assertNotIn("stable-id", text)
+
+    def test_everything_off_writes_no_connection_section(self):
+        cfg = CloakConfig(nm_cloned_mode="stable", id_hide_hostname=False,
+                          id_rotate_dhcp_ids=False, id_ipv6_privacy=False,
+                          id_no_local_discovery=False)
+        self.assertNotIn("[connection]\n",
+                         nm.render(cloned_mode="stable", identity=cfg.identity()))
+
+    def test_dropin_parses_as_ini(self):
+        import configparser
+        cp = configparser.ConfigParser(interpolation=None)
+        cp.read_string(nm.render(identity=CloakConfig().identity()))
+        self.assertEqual(cp["connection"]["ipv6.dhcp-duid"], "ll")
+
+    def test_changing_an_identity_option_rewrites_the_dropin(self):
+        r = Rotator(CloakConfig(enabled=True), log=lambda _m: None)
+        r.sync_nm()
+        self.assertIn("dhcp-send-hostname=0", paths.NM_DROPIN.read_text())
+        r.cfg.id_hide_hostname = False
+        r.sync_nm()
+        self.assertNotIn("dhcp-send-hostname", paths.NM_DROPIN.read_text())
+        self.assertNotIn("hostname", r.state.identity_layers)
+
+    # ── audit ─────────────────────────────────────────────────────────────
+
+    def test_hidden_wifi_is_reported(self):
+        self._profile("Home", "type=wifi\n[wifi]\nssid=Home\nhidden=true\n")
+        self._profile("Cafe", "type=wifi\n[wifi]\nssid=Cafe\n")
+        found = identity.audit(CloakConfig().identity())
+        self.assertEqual(found, [{"kind": identity.HIDDEN_SSID, "name": "Home"}])
+
+    def test_profile_overrides_are_reported(self):
+        self._profile("Work", "type=ethernet\n[ipv4]\ndhcp-send-hostname=true\n"
+                              "[ipv6]\naddr-gen-mode=eui64\nip6-privacy=0\n")
+        kinds = {f["kind"] for f in identity.audit(CloakConfig().identity())}
+        self.assertEqual(kinds, {identity.SENDS_HOSTNAME, identity.EUI64,
+                                 identity.NO_IPV6_PRIVACY})
+
+    def test_override_is_not_a_finding_when_the_layer_is_off(self):
+        self._profile("Work", "type=ethernet\n[ipv4]\ndhcp-send-hostname=true\n")
+        cfg = CloakConfig(id_hide_hostname=False)
+        self.assertEqual(identity.audit(cfg.identity()), [])
+
+    def test_unreadable_or_garbage_profiles_are_skipped(self):
+        (self.conn_dir / "junk.nmconnection").write_text("\x00not ini at all [[[")
+        os.symlink("/etc/passwd", self.conn_dir / "link.nmconnection")
+        self.assertEqual(identity.audit(CloakConfig().identity()), [])
+
+    def test_missing_directory_is_not_an_error(self):
+        self.assertEqual(identity.audit(CloakConfig().identity(),
+                                        connections_dir=Path(_TMP) / "nope"), [])
+
+    def test_avahi_counts_only_when_its_process_exists(self):
+        identity.AVAHI_PID.parent.mkdir(parents=True, exist_ok=True)
+        identity.AVAHI_PID.write_text(str(os.getpid()))
+        kinds = [f["kind"] for f in identity.audit(CloakConfig().identity())]
+        self.assertIn(identity.AVAHI, kinds)
+        identity.AVAHI_PID.write_text("999999999")
+        self.assertEqual(identity.audit(CloakConfig().identity()), [])
+
+    def test_findings_survive_the_state_file_and_garbage_does_not(self):
+        write_state(DaemonState(
+            running=True, identity_layers=["hostname", "bogus"],
+            identity_findings=[{"kind": identity.HIDDEN_SSID, "name": "Home"},
+                               {"kind": "rm -rf", "name": "x"}, "str", 5]))
+        got = read_state()
+        self.assertEqual(got.identity_layers, ["hostname"])
+        self.assertEqual(got.identity_findings,
+                         [{"kind": identity.HIDDEN_SSID, "name": "Home"}])
+
+    def test_disabling_the_cloak_clears_findings(self):
+        self._profile("Home", "type=wifi\n[wifi]\nhidden=true\n")
+        r = Rotator(CloakConfig(enabled=True), log=lambda _m: None)
+        r.audit_identity(force=True)
+        self.assertTrue(r.state.identity_findings)
+        r.cfg.enabled = False
+        r.audit_identity(force=True)
+        self.assertEqual(r.state.identity_findings, [])
+
+
 class ConfigTestCase(unittest.TestCase):
     def test_roundtrip(self):
         cfg = CloakConfig(enabled=True, rotate_minutes=15,
@@ -298,6 +530,17 @@ class ConfigTestCase(unittest.TestCase):
         self.assertEqual(cfg.strategy, macgen.FULL_RANDOM)
         self.assertEqual(cfg.nm_cloned_mode, "random")
         self.assertLessEqual(cfg.rotate_minutes, 10080)
+
+    def test_identity_flags_must_be_real_booleans(self):
+        cfg = CloakConfig.from_dict({"id_hide_hostname": "false",
+                                     "nm_cloned_mode": "per_boot"})
+        self.assertIs(cfg.id_hide_hostname, True)
+        self.assertEqual(cfg.nm_cloned_mode, "per_boot")
+
+    def test_a_pre_1_4_config_gets_the_identity_layers(self):
+        """Upgrading keeps the old keys and turns the new layers on."""
+        cfg = CloakConfig.from_dict({"enabled": True, "nm_cloned_mode": "stable"})
+        self.assertEqual(cfg.identity().layers(), list(identity.LAYERS))
 
     def test_unknown_keys_from_a_newer_version_are_dropped(self):
         cfg = CloakConfig.from_dict({"enabled": True, "invented_later": 1})

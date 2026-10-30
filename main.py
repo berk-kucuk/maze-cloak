@@ -42,6 +42,10 @@ def _status() -> int:
         print(f"paused      : {state.paused}")
     print(f"nm drop-in  : {'present' if nm.is_active() else 'absent'}"
           f"{'  (another tool enables randomisation)' if nm.detected_elsewhere() else ''}")
+    layers = state.identity_layers if state and state.running else []
+    print(f"identity    : {', '.join(layers) if layers else 'not applied'}")
+    for f in (state.identity_findings if state and state.running else []):
+        print(f"  leak      : {f['kind']}{'  ' + f['name'] if f['name'] else ''}")
 
     print("\ninterfaces:")
     # A one-shot print can afford the ethtool call the GUI's timer cannot.

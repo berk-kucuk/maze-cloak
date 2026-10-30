@@ -75,14 +75,13 @@ class Daemon:
         # handling above so that enabling the cloak and asking for a rotation in
         # the same write does not rotate twice.
         elif self.cfg.rotate_request > old.rotate_request and self.cfg.enabled:
-            # The tray menu offers "rotate now" whatever the VPN state, so the
-            # pause is enforced here, where it cannot be bypassed: bouncing the
-            # link under a tunnel is exactly the leak pause_on_vpn exists for.
-            if self.cfg.pause_on_vpn and vpn.is_up():
-                _log("[request] VPN is up — immediate rotation skipped")
-            else:
-                _log("[request] immediate rotation")
-                self.rotator.rotate_all()
+            # Honoured even under a VPN. pause_on_vpn holds back the *timer* —
+            # rotations nobody asked for at that moment. "Rotate now" is the
+            # user asking, with the tunnel in plain view, and accepting the
+            # few seconds it takes to reconnect.
+            _log("[request] immediate rotation"
+                 f"{' (VPN is up — the tunnel will reconnect)' if vpn.is_up() else ''}")
+            self.rotator.rotate_all()
 
     def _publish(self) -> None:
         state = self.rotator.refresh_state()
@@ -104,7 +103,7 @@ class Daemon:
 
         self.rotator.state.started_at = time.time()
         self.rotator.sync_nm()
-        self.rotator.first_run()
+        self.rotator.first_run(early_done=_consume_early_marker())
 
         while not self._stop:
             try:
@@ -138,10 +137,50 @@ class Daemon:
         return 0
 
 
+def _consume_early_marker() -> bool:
+    """Whether maze-cloak-early.service ran this boot. Read once, then removed,
+    so a daemon restarted hours later does its own startup rotation again."""
+    try:
+        paths.EARLY_MARKER.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def run_early() -> int:
+    """maze-cloak-early.service: one pass before NetworkManager, then exit.
+
+    Never fails the boot. Every error is logged and the unit exits 0 — a
+    network that comes up with the hardware address is a privacy problem, a
+    boot that stalls on this unit would be a worse one.
+    """
+    if os.geteuid() != 0:
+        _log("maze-cloak early pass must run as root")
+        return 1
+    try:
+        cfg = load_config()
+        if not cfg.enabled:
+            _log("[early] cloak disabled — nothing to do")
+            return 0
+        rotator = Rotator(cfg, log=_log)
+        rotated = rotator.early_boot()
+        _log(f"[early] drop-in in place, {rotated} interface(s) moved off "
+             f"their hardware address")
+        try:
+            paths.EARLY_MARKER.write_text(f"{time.time()}\n")
+        except OSError:
+            pass
+    except Exception as e:  # noqa: BLE001 — see the docstring
+        _log(f"[early] failed: {e}")
+    return 0
+
+
 def main() -> int:
     if "--version" in sys.argv:
         print(f"maze-cloak-daemon {__version__}")
         return 0
+    if "--early" in sys.argv:
+        return run_early()
     return Daemon().run()
 
 

@@ -90,6 +90,15 @@ class TestSuiteStatus(unittest.TestCase):
         state.write_state(_state(running=True, ifaces={}))
         self.assertEqual(_STATUS_PATH.stat().st_mode & 0o777, 0o644)
 
+    def test_hostname_hidden_follows_the_applied_layers(self):
+        st = _state(running=True, ifaces={})
+        st.identity_layers = ["hostname", "ipv6"]
+        state.write_state(st)
+        self.assertTrue(_published()["hostname_hidden"])
+        st.running = False
+        state.write_state(st)
+        self.assertFalse(_published()["hostname_hidden"])
+
     def test_schema_keys_are_stable(self):
         """Another package parses this; adding keys is fine, losing them is not."""
         state.write_state(_state(running=True, ifaces={}))

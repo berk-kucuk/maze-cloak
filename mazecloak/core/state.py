@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass, asdict, field, fields
 from pathlib import Path
 
-from mazecloak.core import paths
+from mazecloak.core import identity, paths
 from mazecloak.core.fsutil import atomic_write
 
 
@@ -42,6 +42,11 @@ class DaemonState:
     # "no-schedule". The GUI shows this verbatim-ish, so the set is small.
     paused: str = ""
     interfaces: dict[str, IfaceState] = field(default_factory=dict)
+    # Network identity layers the daemon has written into the drop-in, and the
+    # leaks it found that the drop-in cannot close (core/identity.py). Both are
+    # empty when the drop-in is not in place.
+    identity_layers: list[str] = field(default_factory=list)
+    identity_findings: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -60,7 +65,13 @@ class DaemonState:
         if not isinstance(d, dict):
             return cls()
         out = cls()
-        _copy_typed(out, d, exclude={"interfaces"})
+        _copy_typed(out, d, exclude={"interfaces", "identity_layers",
+                                     "identity_findings"})
+        layers = d.get("identity_layers")
+        if isinstance(layers, list):
+            out.identity_layers = [x for x in layers if x in identity.LAYERS]
+        out.identity_findings = identity.sanitise_findings(
+            d.get("identity_findings"))
         raw = d.get("interfaces")
         if isinstance(raw, dict):
             for name, s in raw.items():
@@ -128,6 +139,10 @@ def _suite_status(state: DaemonState) -> dict:
         "running": bool(state.running),
         "paused": state.paused or "",
         "mac_randomised": randomised,
+        # Whether DHCP requests leave without the hostname — the identity
+        # layer Maze Guard can most usefully cite next to an incident.
+        "hostname_hidden": bool(state.running
+                                and "hostname" in (state.identity_layers or [])),
     }
 
 

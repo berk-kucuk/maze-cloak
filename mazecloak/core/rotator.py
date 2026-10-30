@@ -11,7 +11,7 @@ from typing import Callable
 
 from mazecloak.core import interfaces as ifaces
 from mazecloak.core import mac as macgen
-from mazecloak.core import nm, vpn
+from mazecloak.core import identity, nm, vpn
 from mazecloak.core.config import CloakConfig
 from mazecloak.core.state import (
     DaemonState, IfaceState, load_originals, save_originals,
@@ -29,7 +29,8 @@ class Rotator:
         self.state = DaemonState()
         self._originals: dict[str, str] = load_originals()
         self._last_rotation = 0.0
-        self._applied_nm: tuple[bool, bool, str] | None = None
+        self._applied_nm: tuple | None = None
+        self._last_audit = 0.0
 
     # ── interface selection ───────────────────────────────────────────────
 
@@ -136,7 +137,7 @@ class Rotator:
 
     # ── NetworkManager drop-in ────────────────────────────────────────────
 
-    def sync_nm(self) -> None:
+    def sync_nm(self, reload: bool = True) -> None:
         """Bring the drop-in in line with the config.
 
         Also this tool's status flag for the rest of the Maze suite, so it is
@@ -144,17 +145,20 @@ class Rotator:
         drop-in deleted by hand is restored on the next pass.
         """
         want = (self.cfg.enabled and self.cfg.nm_integration)
-        desired = (want, self.cfg.nm_wifi_scan_rand, self.cfg.nm_cloned_mode)
+        ident = self.cfg.identity()
+        desired = (want, self.cfg.nm_wifi_scan_rand, self.cfg.nm_cloned_mode, ident)
         present = nm.is_active()
 
         if desired == self._applied_nm and present == want:
             return
 
         if want:
-            ok, err = nm.apply(self.cfg.nm_wifi_scan_rand, self.cfg.nm_cloned_mode)
+            ok, err = nm.apply(self.cfg.nm_wifi_scan_rand, self.cfg.nm_cloned_mode,
+                               identity=ident)
             self._log(f"[nm] drop-in written "
                       f"(scan-rand={self.cfg.nm_wifi_scan_rand}, "
-                      f"cloned={self.cfg.nm_cloned_mode})" if ok
+                      f"cloned={self.cfg.nm_cloned_mode}, "
+                      f"identity={','.join(ident.layers()) or 'none'})" if ok
                       else f"[nm-fail] {err}")
         else:
             ok, err = nm.remove()
@@ -162,8 +166,34 @@ class Rotator:
                 self._log("[nm] drop-in removed" if ok else f"[nm-fail] {err}")
 
         if ok:
-            nm.reload_networkmanager()
+            if reload:
+                nm.reload_networkmanager()
             self._applied_nm = desired
+            self.state.identity_layers = ident.layers() if want else []
+            # Settings changed: re-audit now rather than at the next interval,
+            # so a finding the user just fixed does not linger on screen.
+            self._last_audit = 0.0
+
+    # ── identity audit ────────────────────────────────────────────────────
+
+    # Saved profiles change when the user edits a network, not every two
+    # seconds; half a minute is prompt enough and keeps the tick cheap.
+    AUDIT_EVERY = 30.0
+
+    def audit_identity(self, force: bool = False) -> None:
+        if not (self.cfg.enabled and self.cfg.nm_integration):
+            self.state.identity_findings = []
+            return
+        now = time.time()
+        if not force and now - self._last_audit < self.AUDIT_EVERY:
+            return
+        self._last_audit = now
+        before = self.state.identity_findings
+        self.state.identity_findings = identity.audit(self.cfg.identity())
+        if self.state.identity_findings != before and self.state.identity_findings:
+            kinds = sorted({f["kind"] for f in self.state.identity_findings})
+            self._log(f"[identity] {len(self.state.identity_findings)} leak(s): "
+                      f"{', '.join(kinds)}")
 
     # ── scheduling ────────────────────────────────────────────────────────
 
@@ -196,6 +226,7 @@ class Rotator:
     def tick(self) -> None:
         """Do whatever is due. Safe to call as often as you like."""
         self.sync_nm()
+        self.audit_identity()
 
         if not self.cfg.enabled:
             self.state.paused = "disabled"
@@ -223,8 +254,23 @@ class Rotator:
 
         self.state.next_rotation = self.next_due()
 
-    def first_run(self) -> None:
-        """Rotate immediately at startup when the config asks for it.
+    def first_run(self, early_done: bool = False) -> None:
+        """Make sure no interface is still on its hardware address, then start
+        the schedule.
+
+        The guarantee comes first and has no exceptions: an interface showing
+        its burned-in address is rotated now, whether or not a VPN is up and
+        whether or not `rotate_on_start` is set. Holding back for a tunnel used
+        to mean that a machine booting with its VPN already connected never
+        rotated at all — the cloak reported itself on while the network saw
+        the real address for as long as the tunnel stayed up. Bouncing the link
+        once costs a few seconds of reconnect; the alternative costs the whole
+        point of the tool.
+
+        `pause_on_vpn` and `rotate_on_start` only govern interfaces that are
+        already randomised, where a fresh address is a nicety, not a fix.
+        `early_done` — maze-cloak-early.service already gave every interface a
+        fresh address this boot — counts as having done the startup rotation.
 
         Every path out of here starts the schedule's clock, including the ones
         that decline to rotate. Leaving it unset would make the next tick treat
@@ -233,14 +279,64 @@ class Rotator:
         """
         if not self.cfg.enabled:
             return
-        if not self.cfg.rotate_on_start:
-            self._start_clock()
+
+        vpn_up = self.cfg.pause_on_vpn and vpn.is_up()
+        if self.cfg.rotate_on_start and not vpn_up and not early_done:
+            self.rotate_all()
             return
-        if self.cfg.pause_on_vpn and vpn.is_up():
-            self._log("[skip] VPN is up — not rotating at startup")
-            self._start_clock()
-            return
-        self.rotate_all()
+
+        exposed = self.exposed_targets()
+        if exposed:
+            self._log(f"[start] on the hardware address, rotating regardless"
+                      f"{' of the VPN' if vpn_up else ''}: {', '.join(exposed)}")
+            if sum(self.rotate_one(name)[0] for name in exposed):
+                self.state.last_rotation = time.time()
+        elif vpn_up:
+            self._log("[skip] VPN is up and every interface is already "
+                      "randomised — not rotating at startup")
+        self._start_clock()
+
+    def early_boot(self) -> int:
+        """The maze-cloak-early.service pass: before NetworkManager starts.
+
+        Two jobs, both about the first connection of the boot. The drop-in is
+        written first, because the daemon removes it on shutdown and
+        NetworkManager would otherwise make that first connection — with the
+        hardware address — before the daemon is up to write it again. Then
+        every target on its hardware address gets a random one, which also
+        covers what NetworkManager does not manage.
+
+        No reload: NetworkManager is not running yet and reads conf.d when it
+        starts. Returns the number of interfaces rotated.
+        """
+        if not self.cfg.enabled:
+            return 0
+        self.sync_nm(reload=False)
+        rotated = 0
+        for name in self.exposed_targets():
+            ok, _ = self.rotate_one(name)
+            rotated += int(ok)
+        if rotated:
+            self.state.last_rotation = time.time()
+        return rotated
+
+    def exposed_targets(self) -> list[str]:
+        """Targets currently showing their hardware address.
+
+        "Hardware" is either the recorded original or any globally administered
+        address: every address this tool generates has the locally administered
+        bit set, so one without it did not come from here.
+        """
+        exposed = []
+        for name in self.targets():
+            current = ifaces.current_mac(name)
+            if not current:
+                continue
+            original = self._originals.get(name) or ifaces.permanent_mac(name)
+            if (current.lower() == (original or "").lower()
+                    or not macgen.is_locally_administered(current)):
+                exposed.append(name)
+        return exposed
 
     def _start_clock(self) -> None:
         """Begin the interval now, without disturbing a real earlier rotation."""

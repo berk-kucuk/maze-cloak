@@ -35,6 +35,27 @@ STRINGS: dict[str, dict[str, str]] = {
         "hero_hardware": "hardware",
         "hero_exposed": "this is your permanent address",
         "sec_cloaked_interfaces": "CLOAKED INTERFACES",
+        "sec_identity": "NETWORK IDENTITY",
+        "id_layer_hostname": "Hostname hidden",
+        "id_layer_dhcp": "DHCP IDs follow the MAC",
+        "id_layer_ipv6": "Private IPv6",
+        "id_layer_discovery": "Local discovery off",
+        "id_none_applied": "Only the MAC is hidden — the identity layers are not applied.",
+        "id_no_leaks": "No other identity leaks found. Changes apply from the next "
+                       "connection.",
+        "id_find_hidden": "\u201c{name}\u201d is saved as a hidden network: its name is "
+                          "broadcast in every scan, wherever you are. Unless the "
+                          "access point really hides its name, untick \u201cHidden "
+                          "network\u201d in its settings.",
+        "id_find_hostname": "\u201c{name}\u201d is set to send your hostname over DHCP, "
+                            "which overrides Maze Cloak for that network.",
+        "id_find_eui64": "\u201c{name}\u201d builds its IPv6 address from the MAC "
+                         "(EUI-64). Set IPv6 address generation to \u201cDefault\u201d.",
+        "id_find_ipv6": "\u201c{name}\u201d turns IPv6 privacy addresses off for that "
+                        "network.",
+        "id_find_avahi": "Avahi is running and announces this computer's name on the "
+                         "local network. Stop it with: sudo systemctl disable --now "
+                         "avahi-daemon",
 
         "card_rotation": "Rotation",
         "card_identity": "Identity",
@@ -86,9 +107,15 @@ STRINGS: dict[str, dict[str, str]] = {
         "sched_interval": "Rotation interval:",
         "sched_minutes": "minutes",
         "sched_on_start": "Rotate immediately when the cloak is enabled",
-        "sched_pause_vpn": "Pause while a VPN tunnel is up",
+        "sched_on_start_hint": "Also for interfaces that are already randomised. "
+                              "An interface on its hardware address is always "
+                              "rotated at start, whatever this says.",
+        "sched_pause_vpn": "Pause timed rotation while a VPN tunnel is up",
         "sched_pause_vpn_hint": "Changing the address bounces the link the tunnel "
-                               "runs over, which drops the VPN.",
+                               "runs over, which drops the VPN for a few seconds. "
+                               "Only the timer pauses: an interface still on its "
+                               "hardware address is rotated at start anyway, and "
+                               "\u201cRotate now\u201d always works.",
         "sched_restore": "Restore the hardware address when the cloak is turned off",
 
         "strategy_group": "ADDRESS STYLE",
@@ -111,9 +138,30 @@ STRINGS: dict[str, dict[str, str]] = {
                            "address every access point in range sees.",
         "set_nm_cloned": "Address once connected:",
         "cloned_random": "New address every connection",
+        "cloned_per_boot": "Per network, new after reboot",
         "cloned_stable": "Stable per network",
-        "cloned_stable_hint": "Stable keeps captive portals and MAC-based Wi-Fi "
-                             "allowlists working.",
+        "cloned_stable_hint": "\u201cNew after reboot\u201d keeps captive portals "
+                             "working for the session and is a new device the next day. "
+                             "\u201cStable\u201d keeps them and MAC-based Wi-Fi "
+                             "allowlists working for good, but every visit to the same "
+                             "network can be linked.",
+
+        "set_id_group": "NETWORK IDENTITY",
+        "set_id_hostname": "Don't send the hostname to DHCP servers",
+        "set_id_hostname_hint": "Otherwise every network you join learns this "
+                                "computer's name — whatever the MAC says.",
+        "set_id_dhcp": "Tie DHCP client IDs to the randomised MAC",
+        "set_id_dhcp_hint": "NetworkManager's IPv6 default is one permanent ID derived "
+                            "from /etc/machine-id, sent to every network.",
+        "set_id_ipv6": "Use private IPv6 addresses",
+        "set_id_ipv6_hint": "Temporary addresses for outgoing traffic, never one built "
+                            "from the MAC.",
+        "set_id_discovery": "Don't announce this computer on the local network",
+        "set_id_discovery_hint": "Turns off LLMNR and mDNS in systemd-resolved. "
+                                 "\u201cname.local\u201d lookups stop working.",
+        "set_id_hint": "Written into the same NetworkManager file as the MAC settings, "
+                       "so they need the option above. Profiles with their own value for "
+                       "a setting keep it; the Overview tab lists them.",
 
         "set_daemon_group": "DAEMON",
         "set_daemon_hint": "The daemon performs the rotation. It runs as root under "
@@ -186,6 +234,26 @@ STRINGS: dict[str, dict[str, str]] = {
         "hero_hardware": "donanım",
         "hero_exposed": "bu sizin kalıcı adresiniz",
         "sec_cloaked_interfaces": "GİZLENEN ARAYÜZLER",
+        "sec_identity": "AĞ KİMLİĞİ",
+        "id_layer_hostname": "Bilgisayar adı gizli",
+        "id_layer_dhcp": "DHCP kimlikleri MAC'i izliyor",
+        "id_layer_ipv6": "Gizli IPv6",
+        "id_layer_discovery": "Yerel keşif kapalı",
+        "id_none_applied": "Yalnızca MAC gizleniyor — kimlik katmanları uygulanmıyor.",
+        "id_no_leaks": "Başka bir kimlik sızıntısı bulunamadı. Değişiklikler bir "
+                       "sonraki bağlantıdan itibaren geçerli olur.",
+        "id_find_hidden": "\u201c{name}\u201d gizli ağ olarak kayıtlı: adı nerede "
+                          "olursanız olun her taramada yayınlanır. Erişim noktası adını "
+                          "gerçekten gizlemiyorsa ağ ayarlarında \u201cGizli ağ\u201d "
+                          "seçeneğini kaldırın.",
+        "id_find_hostname": "\u201c{name}\u201d bilgisayar adınızı DHCP ile gönderecek "
+                            "şekilde ayarlı; bu, o ağ için Maze Cloak'u geçersiz kılar.",
+        "id_find_eui64": "\u201c{name}\u201d IPv6 adresini MAC'ten türetiyor (EUI-64). "
+                         "IPv6 adres üretimini \u201cVarsayılan\u201d yapın.",
+        "id_find_ipv6": "\u201c{name}\u201d o ağ için IPv6 gizlilik adreslerini "
+                        "kapatıyor.",
+        "id_find_avahi": "Avahi çalışıyor ve bu bilgisayarın adını yerel ağa duyuruyor. "
+                         "Durdurmak için: sudo systemctl disable --now avahi-daemon",
 
         "card_rotation": "Değişim",
         "card_identity": "Kimlik",
@@ -237,9 +305,15 @@ STRINGS: dict[str, dict[str, str]] = {
         "sched_interval": "Değişim aralığı:",
         "sched_minutes": "dakika",
         "sched_on_start": "Gizleme açıldığında hemen değiştir",
-        "sched_pause_vpn": "VPN tüneli açıkken duraklat",
+        "sched_on_start_hint": "Zaten rastgele adreste olan arayüzler için de. Donanım "
+                              "adresinde olan bir arayüz, bu ayar ne olursa olsun "
+                              "açılışta her zaman değiştirilir.",
+        "sched_pause_vpn": "VPN tüneli açıkken zamanlı değişimi duraklat",
         "sched_pause_vpn_hint": "Adresi değiştirmek tünelin üzerinde çalıştığı bağlantıyı "
-                               "sıfırlar ve VPN düşer.",
+                               "sıfırlar ve VPN birkaç saniyeliğine düşer. Yalnızca "
+                               "zamanlayıcı durur: hâlâ donanım adresinde olan bir "
+                               "arayüz açılışta yine değiştirilir, \u201cŞimdi "
+                               "değiştir\u201d her zaman çalışır.",
         "sched_restore": "Gizleme kapatıldığında donanım adresini geri yükle",
 
         "strategy_group": "ADRES BİÇİMİ",
@@ -262,9 +336,31 @@ STRINGS: dict[str, dict[str, str]] = {
                            "her erişim noktasının gördüğü adres budur.",
         "set_nm_cloned": "Bağlandıktan sonraki adres:",
         "cloned_random": "Her bağlantıda yeni adres",
+        "cloned_per_boot": "Ağ başına, yeniden başlatınca yeni",
         "cloned_stable": "Ağ başına sabit",
-        "cloned_stable_hint": "Sabit seçeneği, giriş portallarının ve MAC tabanlı Wi-Fi "
-                             "izin listelerinin çalışmasını sürdürür.",
+        "cloned_stable_hint": "\u201cYeniden başlatınca yeni\u201d, giriş portallarını "
+                             "oturum boyunca çalışır tutar; ertesi gün yeni bir cihaz "
+                             "olursunuz. \u201cSabit\u201d, portalları ve MAC tabanlı "
+                             "Wi-Fi izin listelerini kalıcı olarak çalışır tutar, ama aynı "
+                             "ağa her gelişiniz ilişkilendirilebilir.",
+
+        "set_id_group": "AĞ KİMLİĞİ",
+        "set_id_hostname": "Bilgisayar adını DHCP sunucularına gönderme",
+        "set_id_hostname_hint": "Aksi halde bağlandığınız her ağ, MAC ne olursa olsun "
+                                "bu bilgisayarın adını öğrenir.",
+        "set_id_dhcp": "DHCP istemci kimliklerini rastgele MAC'e bağla",
+        "set_id_dhcp_hint": "NetworkManager'ın IPv6 varsayılanı, /etc/machine-id'den "
+                            "türetilen ve her ağa gönderilen kalıcı tek bir kimliktir.",
+        "set_id_ipv6": "Gizli IPv6 adresleri kullan",
+        "set_id_ipv6_hint": "Giden trafik için geçici adresler; asla MAC'ten "
+                            "türetilmiş bir adres değil.",
+        "set_id_discovery": "Bu bilgisayarı yerel ağa duyurma",
+        "set_id_discovery_hint": "systemd-resolved'da LLMNR ve mDNS'i kapatır. "
+                                 "\u201cad.local\u201d sorguları çalışmaz.",
+        "set_id_hint": "MAC ayarlarıyla aynı NetworkManager dosyasına yazılır, bu yüzden "
+                       "yukarıdaki seçeneğin açık olması gerekir. Bir ayar için kendi "
+                       "değeri olan profiller onu korur; Genel Bakış sekmesi bunları "
+                       "listeler.",
 
         "set_daemon_group": "SERVİS",
         "set_daemon_hint": "Değişimi servis gerçekleştirir. systemd altında root olarak "

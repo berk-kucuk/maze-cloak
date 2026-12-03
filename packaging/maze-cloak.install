@@ -139,6 +139,14 @@ post_upgrade() {
     # /opt/maze/venv); without a reload systemd restarts the OLD ExecStart.
     systemctl daemon-reload &>/dev/null || true
     if systemctl is-active --quiet maze-cloak.service; then
+        # Daemons before 1.4.1 put the hardware address back on the live link
+        # whenever they were stopped, restarts included. The process being
+        # stopped here is still the old code, so a plain restart would leak the
+        # address one last time: SIGKILL skips its shutdown path, and the
+        # restart below starts the new code (which re-randomises at once).
+        if [[ -n "$2" ]] && (( $(vercmp "$2" 1.4.1) < 0 )); then
+            systemctl kill --signal=SIGKILL maze-cloak.service &>/dev/null || true
+        fi
         systemctl restart maze-cloak.service &>/dev/null \
             && _ok "Restarted maze-cloak.service onto the new code" \
             || _warn "Restart maze-cloak.service to pick up this version"

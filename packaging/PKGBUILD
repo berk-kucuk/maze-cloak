@@ -11,7 +11,7 @@
 #   source=("$pkgname-$pkgver.tar.gz::https://github.com/berk-kucuk/maze-cloak/archive/refs/tags/v$pkgver.tar.gz")
 
 pkgname=maze-cloak
-pkgver=1.4.0
+pkgver=1.4.2
 pkgrel=1
 pkgdesc="Maze Cloak — MAC address randomisation with scheduled rotation for the Maze suite"
 arch=('x86_64' 'aarch64')
@@ -137,6 +137,11 @@ Description=Maze Cloak MAC randomisation daemon
 Documentation=https://github.com/berk-kucuk/maze-cloak
 After=network-pre.target maze-cloak-early.service
 Wants=network-pre.target maze-cloak-early.service
+# Stop order is the reverse of start order: this makes the daemon stop *after*
+# NetworkManager on shutdown. Defence in depth only — NM leaves links configured
+# when it exits, which is why the daemon itself never restores the hardware
+# address during a shutdown or restart (see daemon.stop_reason).
+Before=NetworkManager.service
 
 [Service]
 Type=simple

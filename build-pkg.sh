@@ -91,8 +91,13 @@ rm -rf "$OUT/stage"
 
 # ── Assemble the makepkg working dir ──────────────────────────────────────────
 cp "$PKG_SRC/PKGBUILD" "$PKG_SRC/maze-cloak.install" "$BUILD/"
-# Pin pkgver to the version we just built (leaves packaging/PKGBUILD untouched).
+# Pin pkgver to the version we just built, in the build copy and in
+# packaging/PKGBUILD too, so the source PKGBUILD never lags behind the package.
 sed -i "s/^pkgver=.*/pkgver=${VER}/" "$BUILD/PKGBUILD"
+if ! grep -qx "pkgver=${VER}" "$PKG_SRC/PKGBUILD"; then
+    sed -i "s/^pkgver=.*/pkgver=${VER}/" "$PKG_SRC/PKGBUILD"
+    info "packaging/PKGBUILD pkgver -> ${VER}"
+fi
 
 info "Running makepkg ..."
 ( cd "$BUILD" && makepkg -f --noconfirm --nodeps )

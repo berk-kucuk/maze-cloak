@@ -69,6 +69,7 @@ class FakeNic:
         self.mac = permanent
         self.accept = True
         self.reverts_to = None   # simulates NetworkManager reasserting itself
+        self.up = False          # admin state; the early pass reads it
 
 
 class RotatorTestCase(unittest.TestCase):
@@ -81,17 +82,19 @@ class RotatorTestCase(unittest.TestCase):
                 pass
 
         self._saved = (ifaces.list_names, ifaces.current_mac,
-                       ifaces.permanent_mac, ifaces.set_mac, vpn.is_up)
+                       ifaces.permanent_mac, ifaces.set_mac, vpn.is_up,
+                       ifaces.is_admin_up)
 
         ifaces.list_names = lambda include_virtual=False: [self.nic.name]
         ifaces.current_mac = lambda n: self.nic.mac if n == self.nic.name else ""
         ifaces.permanent_mac = lambda n: self.nic.permanent if n == self.nic.name else ""
         ifaces.set_mac = self._set_mac
         vpn.is_up = lambda: False
+        ifaces.is_admin_up = lambda n: self.nic.up
 
     def tearDown(self):
         (ifaces.list_names, ifaces.current_mac, ifaces.permanent_mac,
-         ifaces.set_mac, vpn.is_up) = self._saved
+         ifaces.set_mac, vpn.is_up, ifaces.is_admin_up) = self._saved
 
     def _set_mac(self, name, mac):
         if not self.nic.accept:
@@ -251,6 +254,105 @@ class RotatorTestCase(unittest.TestCase):
         self.assertTrue(nm.is_active())
         self.assertNotEqual(self.nic.mac, self.nic.permanent)
         self.assertEqual(reloads, [], "reloaded NetworkManager before it runs")
+
+    def test_early_pass_replaces_an_address_carried_over_from_last_boot(self):
+        """No restore at shutdown any more, and some drivers keep the last
+        address across a warm reboot: the early pass must not reuse it."""
+        carried = "02:00:00:aa:bb:cc"
+        self.nic.mac = carried
+        r = self._rotator()
+        self.assertEqual(r.early_boot(), 1)
+        self.assertNotEqual(self.nic.mac, carried)
+        self.assertNotEqual(self.nic.mac, self.nic.permanent)
+
+    def test_early_pass_on_a_live_link_leaves_a_random_address_alone(self):
+        """The early unit also runs on every daemon restart, network up:
+        changing a live random address there only breaks the connection."""
+        live = "02:00:00:aa:bb:cc"
+        self.nic.mac, self.nic.up = live, True
+        r = self._rotator()
+        self.assertEqual(r.early_boot(), 0)
+        self.assertEqual(self.nic.mac, live)
+
+    def test_early_pass_on_a_live_link_still_hides_the_hardware_address(self):
+        self.nic.up = True
+        r = self._rotator()
+        self.assertEqual(r.early_boot(), 1)
+        self.assertNotEqual(self.nic.mac, self.nic.permanent)
+
+    def test_journal_never_shows_the_hardware_address(self):
+        lines = []
+        r = Rotator(CloakConfig(enabled=True), log=lines.append)
+        r.rotate_all()
+        r.restore_all()
+        r.rotate_all()
+        self.assertTrue(lines)
+        for line in lines:
+            self.assertNotIn(self.nic.permanent, line)
+
+    # ── daemon stop: never put the hardware address on a live network ──────
+
+    def _stop_daemon(self, reason):
+        from mazecloak import daemon
+        saved = (daemon.stop_reason, nm.reload_networkmanager, daemon.load_config)
+        daemon.stop_reason = lambda: reason
+        nm.reload_networkmanager = lambda: False
+        daemon.load_config = lambda: CloakConfig(enabled=True, restore_on_stop=True)
+        try:
+            d = daemon.Daemon()
+            d.rotator = Rotator(d.cfg, log=lambda _m: None)
+            d.rotator.rotate_all()
+            nm.apply()
+            self.assertNotEqual(self.nic.mac, self.nic.permanent)
+            d._shutdown()
+        finally:
+            daemon.stop_reason, nm.reload_networkmanager, daemon.load_config = saved
+
+    def test_system_shutdown_keeps_the_random_address_and_dropin(self):
+        for reason in ("shutdown", "restart", "unknown"):
+            with self.subTest(reason=reason):
+                self.nic.mac = self.nic.permanent
+                self._stop_daemon(reason)
+                self.assertNotEqual(self.nic.mac, self.nic.permanent,
+                                    f"hardware address restored on {reason}")
+                self.assertTrue(nm.is_active(),
+                                f"identity drop-in removed on {reason}")
+
+    def test_user_stop_still_restores(self):
+        self._stop_daemon("user")
+        self.assertEqual(self.nic.mac, self.nic.permanent)
+        self.assertFalse(nm.is_active())
+
+    def test_stop_reason_reads_the_job_queue(self):
+        from mazecloak import daemon
+
+        class R:
+            def __init__(self, out, rc=0):
+                self.stdout, self.returncode = out, rc
+
+        cases = [
+            ([R("812 reboot.target start waiting\n")], "shutdown"),
+            ([R("90 poweroff.target start waiting\n")], "shutdown"),
+            ([R("77 maze-cloak.service restart running\n")], "restart"),
+            ([R(""), R("stopping\n")], "shutdown"),
+            ([R(""), R("running\n")], "user"),
+            ([R("", rc=1)], "unknown"),
+            ([R("5 foo.service start waiting\n"), R("degraded\n")], "user"),
+        ]
+        saved = daemon.subprocess.run
+        try:
+            for outputs, want in cases:
+                with self.subTest(want=want, out=outputs[0].stdout):
+                    it = iter(outputs)
+                    daemon.subprocess.run = lambda *a, **k: next(it)
+                    self.assertEqual(daemon.stop_reason(), want)
+
+            def boom(*a, **k):
+                raise OSError("no systemctl")
+            daemon.subprocess.run = boom
+            self.assertEqual(daemon.stop_reason(), "unknown")
+        finally:
+            daemon.subprocess.run = saved
 
     def test_early_pass_does_nothing_while_disabled(self):
         r = Rotator(CloakConfig(enabled=False), log=lambda _m: None)

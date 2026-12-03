@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import signal
+import subprocess
 import sys
 import time
 
@@ -124,7 +125,22 @@ class Daemon:
         self._stop = True
 
     def _shutdown(self) -> int:
-        _log("Maze Cloak daemon stopping")
+        reason = stop_reason()
+        _log(f"Maze Cloak daemon stopping ({reason})")
+        if reason != "user":
+            # The machine is going down, or this unit is being restarted (a
+            # package upgrade does that). Either way the network is still up:
+            # NetworkManager is not ordered against this unit and leaves links
+            # configured when it exits. Restoring here put the burned-in
+            # address on the live link — on the same IP lease the random one
+            # held — for the seconds until shutdown finished, and removing the
+            # drop-in dropped the identity layers in the same window. Neither
+            # buys anything: the next boot's early pass (or the restarted
+            # daemon) hands out a fresh address and rewrites the drop-in.
+            _log("[restore] skipped — the network is still up and the hardware "
+                 "address would be sent on it; the next start re-randomises")
+            clear_state()
+            return 0
         if self.cfg.restore_on_stop:
             restored = self.rotator.restore_all()
             _log(f"[restore] {restored} interface(s) returned to their hardware address")
@@ -135,6 +151,52 @@ class Daemon:
             nm.reload_networkmanager()
         clear_state()
         return 0
+
+
+# Targets whose start job means the machine is going down.
+_SHUTDOWN_TARGETS = frozenset({
+    "shutdown.target", "reboot.target", "poweroff.target", "halt.target",
+    "kexec.target", "final.target", "soft-reboot.target",
+})
+
+
+def stop_reason() -> str:
+    """Why this daemon is being stopped: "shutdown", "restart", "user" or
+    "unknown".
+
+    Asked of systemd's job queue: a system shutdown queues a start job for one
+    of the targets above, `systemctl restart` holds a restart job for our own
+    unit until the stop half finishes. Only "user" — a plain stop or disable —
+    may hand the hardware address back to a live network. Anything systemd
+    cannot confirm is "unknown" and treated like a shutdown: a skipped restore
+    costs nothing (the driver reloads the burned-in address at the next boot),
+    a wrong one is the leak this exists to prevent.
+    """
+    try:
+        r = subprocess.run(["systemctl", "list-jobs", "--no-legend", "--plain"],
+                           capture_output=True, text=True, timeout=5)
+        if r.returncode != 0:
+            return "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    for line in r.stdout.splitlines():
+        cols = line.split()
+        if len(cols) < 3:
+            continue
+        unit, jtype = cols[1], cols[2]
+        if unit in _SHUTDOWN_TARGETS and jtype == "start":
+            return "shutdown"
+        if unit == paths.SERVICE_UNIT and jtype in ("restart", "try-restart",
+                                                    "reload-or-restart"):
+            return "restart"
+    try:
+        r = subprocess.run(["systemctl", "is-system-running"],
+                           capture_output=True, text=True, timeout=5)
+        if r.stdout.strip() == "stopping":
+            return "shutdown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    return "user"
 
 
 def _consume_early_marker() -> bool:
@@ -164,8 +226,8 @@ def run_early() -> int:
             return 0
         rotator = Rotator(cfg, log=_log)
         rotated = rotator.early_boot()
-        _log(f"[early] drop-in in place, {rotated} interface(s) moved off "
-             f"their hardware address")
+        _log(f"[early] drop-in in place, {rotated} interface(s) given a "
+             f"fresh address")
         try:
             paths.EARLY_MARKER.write_text(f"{time.time()}\n")
         except OSError:

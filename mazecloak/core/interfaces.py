@@ -88,6 +88,20 @@ def current_mac(name: str) -> str:
     return _read(_SYS_NET / name / "address").lower()
 
 
+def is_admin_up(name: str) -> bool:
+    """Whether the link is administratively up (IFF_UP), carrier or not.
+
+    The early pass uses this to tell "before networking" from "the daemon was
+    restarted on a live system": unknown counts as up, so a failed read never
+    lets it change an address under a running connection.
+    """
+    flags = _read(_SYS_NET / name / "flags")
+    try:
+        return bool(int(flags, 16) & 0x1)
+    except ValueError:
+        return True
+
+
 # Keyed by (name, ifindex) rather than name alone: a USB adapter unplugged and
 # replaced by a different one can reappear under the same name, and it gets a
 # fresh ifindex when it does. The empty answer is cached too — a machine without

@@ -73,6 +73,21 @@ class Rotator:
     def original_of(self, name: str) -> str:
         return self._originals.get(name, "")
 
+    def _shown(self, name: str, mac: str) -> str:
+        """`mac` as it may appear in the journal.
+
+        The journal is persistent and readable by more than root, and a line
+        pairing the burned-in address with the random one that replaced it is
+        exactly the link this tool exists to break. Generated addresses are
+        printed; a hardware one never is.
+        """
+        if not mac:
+            return "?"
+        hw = (self._originals.get(name) or "").lower()
+        if mac.lower() == hw or not macgen.is_locally_administered(mac):
+            return "hardware address"
+        return mac
+
     # ── rotation ──────────────────────────────────────────────────────────
 
     def rotate_one(self, name: str) -> tuple[bool, str]:
@@ -88,7 +103,7 @@ class Rotator:
             st.rotations += 1
             st.last_rotation = time.time()
             st.last_error = ""
-            self._log(f"[ok] {name}: {current or '?'} -> {new_mac}")
+            self._log(f"[ok] {name}: {self._shown(name, current)} -> {new_mac}")
         else:
             st.last_error = err
             self._log(f"[fail] {name}: {err}")
@@ -130,7 +145,7 @@ class Rotator:
             ok, err = ifaces.set_mac(name, original)
             if ok:
                 restored += 1
-                self._log(f"[restore] {name} -> {original}")
+                self._log(f"[restore] {name} -> hardware address")
             else:
                 self._log(f"[restore-fail] {name}: {err}")
         return restored
@@ -300,11 +315,11 @@ class Rotator:
         """The maze-cloak-early.service pass: before NetworkManager starts.
 
         Two jobs, both about the first connection of the boot. The drop-in is
-        written first, because the daemon removes it on shutdown and
+        written first, because the daemon removes it when the user stops it and
         NetworkManager would otherwise make that first connection — with the
         hardware address — before the daemon is up to write it again. Then
-        every target on its hardware address gets a random one, which also
-        covers what NetworkManager does not manage.
+        every target gets a fresh random address, which also covers what
+        NetworkManager does not manage.
 
         No reload: NetworkManager is not running yet and reads conf.d when it
         starts. Returns the number of interfaces rotated.
@@ -313,7 +328,22 @@ class Rotator:
             return 0
         self.sync_nm(reload=False)
         rotated = 0
-        for name in self.exposed_targets():
+        # Exposed targets always; every other target too, but only while its
+        # link is still down. The daemon no longer hands the hardware address
+        # back at shutdown (the network was still up), and some drivers keep
+        # the last address across a warm reboot — so an interface can arrive
+        # here still wearing the previous boot's random address, and reusing it
+        # would link the two boots. On a down link a fresh one costs nothing.
+        #
+        # The down-link condition is not optional: maze-cloak.service Wants=
+        # this unit, so it also runs on every daemon (re)start — a package
+        # upgrade, a restart from the app — with the network up. Changing a
+        # live, already-random address there bought nothing and broke the
+        # connection (ARP caches go stale; a VPN tunnel times out).
+        exposed = set(self.exposed_targets())
+        for name in self.targets():
+            if name not in exposed and ifaces.is_admin_up(name):
+                continue
             ok, _ = self.rotate_one(name)
             rotated += int(ok)
         if rotated:

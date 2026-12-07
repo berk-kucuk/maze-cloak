@@ -10,3 +10,7 @@ dist-pkg/
 *.tar.gz
 pkg/
 src/
+
+# --- Build artifacts, caches and local files ---
+.env
+*.log

@@ -835,23 +835,121 @@ class AutostartTestCase(unittest.TestCase):
 
 
 class I18nTestCase(unittest.TestCase):
-    def test_the_two_languages_have_the_same_keys(self):
-        from mazecloak.gui.i18n import STRINGS
-        missing_tr = set(STRINGS["en"]) - set(STRINGS["tr"])
-        missing_en = set(STRINGS["tr"]) - set(STRINGS["en"])
-        self.assertFalse(missing_tr, f"missing Turkish: {sorted(missing_tr)}")
-        self.assertFalse(missing_en, f"missing English: {sorted(missing_en)}")
+    def _tables(self):
+        from mazecloak.gui.i18n import LANGUAGES, STRINGS, table
+        return STRINGS["en"], {code: table(code) for code, *_ in LANGUAGES
+                               if code != "en"}
+
+    def test_every_language_has_the_same_keys(self):
+        en, tables = self._tables()
+        for code, tbl in tables.items():
+            self.assertTrue(tbl, f"{code}: table missing or unreadable")
+            self.assertFalse(set(en) - set(tbl), f"{code}: missing keys")
+            self.assertFalse(set(tbl) - set(en), f"{code}: unknown keys")
 
     def test_placeholders_match_across_languages(self):
-        """A {path} that exists in one language and not the other is a crash at
+        """A {path} that exists in one language and not another is a crash at
         .format() time, in whichever locale nobody tested."""
         import re
-        from mazecloak.gui.i18n import STRINGS
-        for key, en in STRINGS["en"].items():
-            tr = STRINGS["tr"][key]
-            self.assertEqual(set(re.findall(r"{(\w+)}", en)),
-                             set(re.findall(r"{(\w+)}", tr)),
-                             f"placeholder mismatch in '{key}'")
+        en, tables = self._tables()
+        for code, tbl in tables.items():
+            for key, text in en.items():
+                self.assertEqual(set(re.findall(r"{(\w+)}", text)),
+                                 set(re.findall(r"{(\w+)}", tbl[key])),
+                                 f"placeholder mismatch in {code}:'{key}'")
+
+    def test_no_empty_translations(self):
+        _en, tables = self._tables()
+        for code, tbl in tables.items():
+            for key, text in tbl.items():
+                self.assertTrue(text.strip(), f"{code}:'{key}' is empty")
+
+    def test_language_codes_are_normalised(self):
+        from mazecloak.gui.i18n import normalize
+        self.assertEqual(normalize("pt_BR.UTF-8"), "pt_BR")
+        self.assertEqual(normalize("pt_PT"), "pt_BR")
+        self.assertEqual(normalize("zh-hk"), "zh_TW")
+        self.assertEqual(normalize("zh_CN.UTF-8"), "zh_CN")
+        self.assertEqual(normalize("de_AT"), "de")
+        self.assertIsNone(normalize("sv_SE"))
+        self.assertIsNone(normalize(None))
+        self.assertIsNone(normalize(""))
+
+    def test_system_choice_follows_the_locale(self):
+        from unittest import mock
+        from mazecloak.gui.i18n import resolve
+        env = {"LANG": "tr_TR.UTF-8"}
+        with mock.patch.dict("os.environ", env, clear=True):
+            self.assertEqual(resolve("system"), "tr")
+            self.assertEqual(resolve("de"), "de")
+        with mock.patch.dict("os.environ", {"LANG": "sv_SE.UTF-8"}, clear=True):
+            self.assertEqual(resolve("system"), "en")
+
+    def test_ui_language_defaults_to_system_and_migrates(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from mazecloak.core import config
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "ui.json"
+            with mock.patch.object(config, "UI_CONFIG_PATH", path):
+                self.assertEqual(config.load_ui().language, "system")
+                # Old files wrote "en" on every save: not a choice.
+                path.write_text(json.dumps({"language": "en"}))
+                self.assertEqual(config.load_ui().language, "system")
+                path.write_text(json.dumps({"language": "tr"}))
+                self.assertEqual(config.load_ui().language, "tr")
+                path.write_text(json.dumps({"language": "en", "language_v": 2}))
+                self.assertEqual(config.load_ui().language, "en")
+                ui = config.UiConfig()
+                config.save_ui(ui)
+                self.assertEqual(config.load_ui().language, "system")
+
+    def test_unknown_language_falls_back_to_english(self):
+        from mazecloak.gui.i18n import t
+        self.assertEqual(t("tab_settings", "xx"), "Settings")
+        self.assertEqual(t("tab_settings", "de"), "Einstellungen")
+
+
+class DetectedElsewhereTestCase(unittest.TestCase):
+    """nm.detected_elsewhere parses key=value instead of grepping text."""
+
+    def _run(self, files: dict[str, str]) -> bool:
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in files.items():
+                Path(d, name).write_text(text)
+            real_path = nm.Path
+
+            def fake(p, *a):
+                if str(p) == "/etc/NetworkManager/conf.d":
+                    return real_path(d)
+                return real_path(p, *a)
+            nm.Path = fake
+            try:
+                return nm.detected_elsewhere()
+            finally:
+                nm.Path = real_path
+
+    def test_scan_rand_off_is_not_enabled(self):
+        self.assertFalse(self._run({"10-x.conf":
+                                    "[device]\nwifi.scan-rand-mac-address=no\n"}))
+
+    def test_scan_rand_alone_is_not_enabled(self):
+        self.assertFalse(self._run({"10-x.conf":
+                                    "[device]\nwifi.scan-rand-mac-address=yes\n"}))
+
+    def test_commented_line_ignored(self):
+        self.assertFalse(self._run({"10-x.conf":
+                                    "# wifi.cloned-mac-address=random\n"}))
+
+    def test_cloned_random_detected(self):
+        self.assertTrue(self._run({"10-x.conf":
+                                   "[connection]\nwifi.cloned-mac-address=random\n"}))
+
+    def test_own_dropin_ignored(self):
+        self.assertFalse(self._run({paths.NM_DROPIN.name:
+                                    "[connection]\nwifi.cloned-mac-address=random\n"}))
 
 
 if __name__ == "__main__":

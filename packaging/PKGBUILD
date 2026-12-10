@@ -11,8 +11,8 @@
 #   source=("$pkgname-$pkgver.tar.gz::https://github.com/berk-kucuk/maze-cloak/archive/refs/tags/v$pkgver.tar.gz")
 
 pkgname=maze-cloak
-pkgver=1.4.2
-pkgrel=1
+pkgver=1.5.0
+pkgrel=4
 pkgdesc="Maze Cloak — MAC address randomisation with scheduled rotation for the Maze suite"
 arch=('x86_64' 'aarch64')
 url="https://github.com/berk-kucuk/maze-cloak"

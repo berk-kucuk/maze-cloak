@@ -10,11 +10,19 @@ from __future__ import annotations
 
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (
-    QComboBox, QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton,
-    QTabWidget, QVBoxLayout, QWidget,
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QPushButton,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
 )
 
 from mazecloak.core import paths
+from mazecloak.gui.app_state import fill_language_combo, retranslate_combo
 from mazecloak.gui.controller import ST_DAEMON_OFF, ST_NO_DAEMON
 from mazecloak.gui.icons import create_app_icon
 from mazecloak.gui.theme import STATE_COLORS
@@ -130,16 +138,17 @@ class MainWindow(QMainWindow):
         lay.addSpacing(14)
 
         self._lang_combo = QComboBox()
-        self._lang_combo.addItem("English", "en")
-        self._lang_combo.addItem("Türkçe", "tr")
-        self._lang_combo.setFixedWidth(92)
+        fill_language_combo(self._lang_combo)
+        # Wide enough for the longest name, "Português (Brasil)".
+        self._lang_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToContents)
         self._lang_combo.setCurrentIndex(
-            max(0, self._lang_combo.findData(self._s.language)))
+            max(0, self._lang_combo.findData(self._s.setting)))
         self._lang_combo.currentIndexChanged.connect(self._on_lang)
         lay.addWidget(self._lang_combo)
 
         self._theme_btn = QPushButton()
-        self._theme_btn.setFixedWidth(62)
+        self._theme_btn.setMinimumWidth(62)  # grows for longer translations
         self._theme_btn.clicked.connect(self._on_theme)
         lay.addWidget(self._theme_btn)
 
@@ -241,7 +250,9 @@ class MainWindow(QMainWindow):
         self._update_theme_btn()
 
     def _update_theme_btn(self) -> None:
-        self._theme_btn.setText("Light" if self._s.theme == "dark" else "Dark")
+        self._theme_btn.setText(
+            self._s.t("theme_light") if self._s.theme == "dark"
+            else self._s.t("theme_dark"))
 
     def _on_lang(self) -> None:
         lang = self._lang_combo.currentData()
@@ -326,16 +337,13 @@ class MainWindow(QMainWindow):
         # The language can also be changed from the Settings tab, so the header
         # combo follows AppState rather than being the only thing that drives
         # it. Signals are blocked so re-selecting does not loop back.
-        if self._lang_combo.currentData() != self._s.language:
-            self._lang_combo.blockSignals(True)
-            self._lang_combo.setCurrentIndex(
-                max(0, self._lang_combo.findData(self._s.language)))
-            self._lang_combo.blockSignals(False)
+        retranslate_combo(self._lang_combo, self._s)
 
         self._logo.setText(self._s.t("app_name"))
         self._min_btn.setToolTip(self._s.t("tip_minimize"))
         self._max_btn.setToolTip(self._s.t("tip_maximize"))
         self._close_btn.setToolTip(self._s.t("tip_close"))
+        self._update_theme_btn()
         self._retranslate_tabs()
         self._tick()
 

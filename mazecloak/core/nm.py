@@ -1,19 +1,17 @@
 """The NetworkManager drop-in — a real setting that doubles as a status flag.
 
-Maze Control Center decides whether to report "MAC randomisation: Enabled" by
-grepping /etc/NetworkManager/conf.d/*.conf for these keys:
+Maze Control Center reads the live interface first (addr_assign_type /
+permaddr) and falls back to this config: it parses /etc/NetworkManager/conf.d
+as key=value and counts randomisation as on when the *effective*
 
-    wifi.scan-rand-mac-address
-    cloned-mac-address=random
-    cloned-mac-address=stable
-    mac-address=random
+    wifi.cloned-mac-address / ethernet.cloned-mac-address
 
-(see maze-tools, ``maze_status.mac_randomization_enabled``). Writing this file
-is therefore how Maze Cloak announces itself to the rest of the Maze tools, and
-removing it is how it stands down. The keys are not written to satisfy a grep —
-each one does what it says — but the file is kept in the shape that detector
-recognises on purpose, and that is the coupling to preserve if either side
-changes.
+is `random` or `stable` (see maze-tools, ``maze_status.mac_config_randomized``).
+scan-rand-mac-address alone does not count: it only covers scanning. Writing
+this file is therefore how Maze Cloak announces itself to the rest of the Maze
+tools, and removing it is how it stands down. The keys are not written to
+satisfy a detector — each one does what it says — and that is the coupling to
+preserve if either side changes.
 
 The two layers this file configures are complementary, not redundant:
 
@@ -89,23 +87,31 @@ def detected_elsewhere() -> bool:
     Mirrors the detector in maze-tools so the GUI can explain a confusing case:
     Maze Control Center says "Enabled" while Maze Cloak is off, because a
     different tool — or a hand-written conf — got there first.
+
+    Parsed as key=value like the maze-tools detector: a substring search
+    counted `wifi.scan-rand-mac-address=no` (randomisation OFF) and commented
+    lines as "enabled".
     """
-    needles = (
-        "wifi.scan-rand-mac-address",
-        "cloned-mac-address=random",
-        "cloned-mac-address=stable",
-        "mac-address=random",
-    )
     ours = paths.NM_DROPIN.name
     try:
-        for f in Path("/etc/NetworkManager/conf.d").glob("*.conf"):
-            if f.name == ours:
-                continue
-            text = f.read_text(errors="ignore")
-            if any(n in text for n in needles):
-                return True
+        files = sorted(Path("/etc/NetworkManager/conf.d").glob("*.conf"))
     except OSError:
-        pass
+        return False
+    for f in files:
+        if f.name == ours:
+            continue
+        try:
+            text = f.read_text(errors="ignore")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line[0] in "#;[" or "=" not in line:
+                continue
+            key, _, val = line.partition("=")
+            key, val = key.strip().lower(), val.strip().lower()
+            if key.endswith("cloned-mac-address") and val in ("random", "stable"):
+                return True
     return False
 
 

@@ -18,6 +18,8 @@ referenced here.
 """
 from __future__ import annotations
 
+import re
+
 from mazecloak.gui.icons import ensure_control_glyphs
 
 _BASE = """
@@ -451,10 +453,18 @@ def _glyph_rules(theme: str, palette: dict) -> str:
     return "\n".join(rules)
 
 
-def get_stylesheet(theme: str) -> str:
+# Scripts whose letters join or stack: extra letter spacing pulls Arabic and
+# Persian apart into isolated forms and breaks Devanagari conjuncts.
+_NO_TRACKING = frozenset({"ar", "fa", "hi"})
+
+
+def get_stylesheet(theme: str, lang: str = "en") -> str:
     palette = dict(_DARK if theme == "dark" else _LIGHT)
     palette["glyph_rules"] = _glyph_rules(theme, palette)
-    return _BASE.format(**palette)
+    css = _BASE.format(**palette)
+    if lang in _NO_TRACKING:
+        css = re.sub(r"letter-spacing:\s*[^;]+;", "letter-spacing: 0px;", css)
+    return css
 
 
 # The same three signal colours Maze Guard uses for threat levels, so green,

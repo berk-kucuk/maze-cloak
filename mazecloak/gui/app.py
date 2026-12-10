@@ -76,8 +76,11 @@ def run() -> int:
     controller = CloakController()
     state = AppState(theme=controller.ui.theme, language=controller.ui.language)
 
-    app.setStyleSheet(get_stylesheet(state.theme))
-    state.theme_changed.connect(lambda t: app.setStyleSheet(get_stylesheet(t)))
+    def _restyle(*_args) -> None:
+        app.setStyleSheet(get_stylesheet(state.theme, state.language))
+    _restyle()
+    state.theme_changed.connect(_restyle)
+    state.language_changed.connect(_restyle)
 
     window = MainWindow(state, controller)
 

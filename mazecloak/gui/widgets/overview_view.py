@@ -64,6 +64,11 @@ def _label(text: str = "") -> QLabel:
     return lbl
 
 
+
+def _ltr(text: str) -> str:
+    """Wrap in Unicode left-to-right isolates (LRI … PDI)."""
+    return f"\u2066{text}\u2069"
+
 class OverviewView(QWidget):
     def __init__(self, state, controller):
         super().__init__()
@@ -332,15 +337,18 @@ class OverviewView(QWidget):
         self._mac_lbl.setText(fmt.mac_or_dash(primary.mac))
 
         hardware = self._c.original_of(primary.name)
-        bits = [primary.name]
+        # Interface names, vendors and MACs are left-to-right tokens; isolate
+        # them so an Arabic or Persian sentence around them cannot reorder
+        # "A0:60:…" into "…:60:A0".
+        bits = [_ltr(primary.name)]
         if primary.vendor == LOCAL_VENDOR:
             # "appears as locally administered" is not something a network sees;
             # what it sees is an address with no vendor behind it.
             bits.append(t("hero_no_vendor"))
         elif primary.vendor:
-            bits.append(f"{t('hero_appears_as')} {primary.vendor}")
+            bits.append(f"{t('hero_appears_as')} {_ltr(primary.vendor)}")
         if hardware and hardware != primary.mac:
-            bits.append(f"{t('hero_hardware')} {fmt.mac_or_dash(hardware)}")
+            bits.append(f"{t('hero_hardware')} {_ltr(fmt.mac_or_dash(hardware))}")
 
         # When nothing is cloaking it, the address on screen *is* the permanent
         # one — say so plainly rather than leaving the reader to infer it.

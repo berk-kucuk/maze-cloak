@@ -10,12 +10,33 @@ disagreeing.
 """
 from __future__ import annotations
 
+import html
+from urllib.parse import urlencode
+
+from PyQt6.QtCore import Qt
+
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QFrame, QGroupBox, QHBoxLayout, QLabel,
-    QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QCheckBox,
+    QComboBox,
+    QFrame,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
 )
 
 from mazecloak.core import autostart
+from mazecloak.gui.app_state import fill_language_combo, retranslate_combo
+
+TRANSLATION_ISSUES_URL = "https://github.com/berk-kucuk/maze-cloak/issues/new"
+
+
+def translation_report_url(language: str) -> str:
+    """A new issue, titled with the interface language it is about."""
+    return f"{TRANSLATION_ISSUES_URL}?{urlencode({'title': f'[{language}] Translation: '})}"
 
 
 class SettingsView(QWidget):
@@ -174,13 +195,21 @@ class SettingsView(QWidget):
 
         self._lbl_lang = QLabel()
         self._combo_lang = QComboBox()
-        self._combo_lang.addItem("English", "en")
-        self._combo_lang.addItem("Türkçe", "tr")
+        fill_language_combo(self._combo_lang)
         self._combo_lang.currentIndexChanged.connect(self._on_ui_change)
         row.addWidget(self._lbl_lang)
         row.addWidget(self._combo_lang)
         row.addStretch()
         lay.addLayout(row)
+        # Nobody reviews every language before a release, so ask the people
+        # who read it every day.
+        self._hint_translation = QLabel()
+        self._hint_translation.setObjectName("hint")
+        self._hint_translation.setWordWrap(True)
+        self._hint_translation.setTextFormat(Qt.TextFormat.RichText)
+        self._hint_translation.setOpenExternalLinks(True)
+        self._hint_translation.setContentsMargins(0, 0, 0, 6)
+        lay.addWidget(self._hint_translation)
 
         self._cb_autostart = QCheckBox()
         self._cb_autostart.toggled.connect(self._on_autostart_change)
@@ -253,7 +282,7 @@ class SettingsView(QWidget):
             return
         ui = self._c.ui
         ui.theme = self._combo_theme.currentData() or "dark"
-        ui.language = self._combo_lang.currentData() or "en"
+        ui.language = self._combo_lang.currentData() or "system"
         ui.start_hidden = self._cb_hidden.isChecked()
         ui.notify = self._cb_notify.isChecked()
         self._c.save_ui_prefs()
@@ -310,6 +339,11 @@ class SettingsView(QWidget):
         self._combo_theme.setItemText(0, t("theme_dark"))
         self._combo_theme.setItemText(1, t("theme_light"))
         self._lbl_lang.setText(t("set_language"))
+        retranslate_combo(self._combo_lang, self._s)
+        self._hint_translation.setText(
+            html.escape(t("translation_report_hint"))
+            + f'<br><a href="{html.escape(translation_report_url(self._s.language))}">'
+            + html.escape(t("translation_report_link")) + "</a>")
         self._cb_autostart.setText(t("set_autostart"))
         self._hint_autostart.setText(t("set_autostart_hint"))
         self._cb_hidden.setText(t("set_start_hidden"))

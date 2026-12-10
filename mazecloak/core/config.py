@@ -155,7 +155,9 @@ class CloakConfig:
         return True
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        # language_v 2: "language" is the user's choice. Before it, every save
+        # wrote the language on screen, so an old "en" meant nothing chosen.
+        return {**asdict(self), "language_v": 2}
 
     @classmethod
     def from_dict(cls, d: dict) -> "CloakConfig":
@@ -258,7 +260,7 @@ def config_writable(path: Path | None = None) -> bool:
 @dataclass
 class UiConfig:
     theme: str = "dark"
-    language: str = "en"
+    language: str = "system"   # "system" or a code from gui.i18n.LANGUAGES
     start_hidden: bool = True
     notify: bool = True
 
@@ -267,6 +269,9 @@ class UiConfig:
 
 
 def load_ui() -> UiConfig:
+    # Local import: the daemon loads this module too and has no use for the
+    # GUI's string tables.
+    from mazecloak.gui.i18n import SYSTEM, normalize
     try:
         d = json.loads(UI_CONFIG_PATH.read_text())
     except (OSError, ValueError):
@@ -276,8 +281,11 @@ def load_ui() -> UiConfig:
         return ui
     if d.get("theme") in ("dark", "light"):
         ui.theme = d["theme"]
-    if d.get("language") in ("en", "tr"):
-        ui.language = d["language"]
+    lang = d.get("language")
+    if lang != SYSTEM:
+        code = normalize(lang)
+        if code and not (code == "en" and d.get("language_v") != 2):
+            ui.language = code
     for name in ("start_hidden", "notify"):
         if isinstance(d.get(name), bool):
             setattr(ui, name, d[name])

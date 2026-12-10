@@ -1,10 +1,87 @@
-"""English and Turkish strings.
+"""Interface strings in the twenty languages of the Maze website.
 
-`t()` falls back to English and then to the key itself, so a missing
-translation shows an untranslated label rather than an empty widget — the tests
-check that the two tables have the same keys, which is what actually keeps them
-in step.
+English and Turkish live here; the other languages are JSON files in
+./locales/<code>.json, loaded on first use. `t()` falls back to English and
+then to the key itself, so a missing translation shows an untranslated label
+rather than an empty widget — the tests check that every table has the same
+keys and placeholders, which is what actually keeps them in step.
 """
+
+import json
+import os
+from pathlib import Path
+
+# (code, native name, English name, script group) in website order.
+LANGUAGES: tuple[tuple[str, str, str, str], ...] = (
+    ("en", "English", "English", "Latin"),
+    ("tr", "Türkçe", "Turkish", "Latin"),
+    ("az", "Azərbaycanca", "Azerbaijani", "Latin"),
+    ("de", "Deutsch", "German", "Latin"),
+    ("es", "Español", "Spanish", "Latin"),
+    ("fr", "Français", "French", "Latin"),
+    ("it", "Italiano", "Italian", "Latin"),
+    ("pt_BR", "Português (Brasil)", "Portuguese (Brazil)", "Latin"),
+    ("nl", "Nederlands", "Dutch", "Latin"),
+    ("pl", "Polski", "Polish", "Latin"),
+    ("id", "Bahasa Indonesia", "Indonesian", "Latin"),
+    ("vi", "Tiếng Việt", "Vietnamese", "Latin"),
+    ("ru", "Русский", "Russian", "Cyrillic"),
+    ("uk", "Українська", "Ukrainian", "Cyrillic"),
+    ("ar", "العربية", "Arabic", "Arabic"),
+    ("fa", "فارسی", "Persian", "Arabic"),
+    ("hi", "हिन्दी", "Hindi", "Devanagari"),
+    ("zh_CN", "简体中文", "Chinese (Simplified)", "Chinese, Japanese, Korean"),
+    ("zh_TW", "繁體中文", "Chinese (Traditional)", "Chinese, Japanese, Korean"),
+    ("ja", "日本語", "Japanese", "Chinese, Japanese, Korean"),
+    ("ko", "한국어", "Korean", "Chinese, Japanese, Korean"),
+)
+SUPPORTED: frozenset[str] = frozenset(c for c, *_ in LANGUAGES)
+RTL: frozenset[str] = frozenset({"ar", "fa"})
+_LOCALES = Path(__file__).resolve().parent / "locales"
+_loaded: dict[str, dict[str, str]] = {}
+
+
+def normalize(code: object) -> str | None:
+    """'pt_BR.UTF-8', 'zh-hk', 'de_AT' → a supported code, or None."""
+    if not isinstance(code, str) or not code.strip():
+        return None
+    c = code.strip().split(".")[0].split("@")[0].replace("-", "_")
+    lang, _, region = c.partition("_")
+    lang, region = lang.lower(), region.upper()
+    if lang == "zh":
+        return "zh_TW" if region in ("TW", "HK", "MO") else "zh_CN"
+    if lang == "pt":
+        return "pt_BR"
+    return lang if lang in SUPPORTED else None
+
+
+SYSTEM = "system"
+
+
+def system_language() -> str:
+    """The language the system was installed in (LC_ALL, LC_MESSAGES, LANG,
+    then LANGUAGE); English when Maze does not ship it."""
+    for var in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        c = normalize(os.environ.get(var))
+        if c:
+            return c
+    for part in (os.environ.get("LANGUAGE") or "").split(":"):
+        c = normalize(part)
+        if c:
+            return c
+    return "en"
+
+
+def resolve(setting: str | None) -> str:
+    """The language to show for a setting: "system" (or anything unknown)
+    follows the system, a supported code is used as is."""
+    if setting == SYSTEM:
+        return system_language()
+    return normalize(setting) or system_language()
+
+
+def is_rtl(lang: str) -> bool:
+    return lang in RTL
 
 STRINGS: dict[str, dict[str, str]] = {
     "en": {
@@ -173,6 +250,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "set_ui_group": "INTERFACE",
         "set_theme": "Theme:",
         "set_language": "Language:",
+        "lang_system": "System default",
+        "translation_report_hint": "Spotted a wrong or awkward translation? Please let us know — every report helps.",
+        "translation_report_link": "Report a translation issue",
         "set_start_hidden": "Start hidden in the system tray",
         "set_notify": "Notify when the address changes",
 
@@ -372,6 +452,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "set_ui_group": "ARAYÜZ",
         "set_theme": "Tema:",
         "set_language": "Dil:",
+        "lang_system": "Sistem varsayılanı",
+        "translation_report_hint": "Hatalı ya da tuhaf bir çeviri mi gördünüz? Lütfen bize bildirin — her bildirim işe yarar.",
+        "translation_report_link": "Çeviri hatası bildir",
         "set_start_hidden": "Sistem tepsisinde gizli başlat",
         "set_notify": "Adres değiştiğinde bildir",
 
@@ -406,5 +489,22 @@ STRINGS: dict[str, dict[str, str]] = {
 }
 
 
+def table(lang: str) -> dict[str, str]:
+    """The strings for one language; {} for an unknown or unreadable one."""
+    if lang in STRINGS:
+        return STRINGS[lang]
+    if lang not in SUPPORTED:
+        return {}
+    if lang not in _loaded:
+        try:
+            d = json.loads((_LOCALES / f"{lang}.json").read_text(encoding="utf-8"))
+            _loaded[lang] = {k: v for k, v in d.items()
+                             if isinstance(k, str) and isinstance(v, str)} \
+                if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            _loaded[lang] = {}
+    return _loaded[lang]
+
+
 def t(key: str, lang: str = "en") -> str:
-    return STRINGS.get(lang, STRINGS["en"]).get(key, STRINGS["en"].get(key, key))
+    return table(lang).get(key) or STRINGS["en"].get(key, key)
